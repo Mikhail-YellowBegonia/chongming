@@ -101,6 +101,25 @@ Replays used stock unpatched `target/release/edge` and `target/release/vswitch` 
 | `eth-d3-cam5-cam1-gop10-edge-20261128` (`gop=10`) | `eth-d3-cam5` | `2,921` / `1,000` / `1,080`  | `2,393` / `5,587` / `528` | `81.92%` | `29.99%`  | `0.4390` | `75.90 / 77.85 / 89.43 / 249.43`     | `3.79 / 3.68 / 4.42`       |
 | `eth-d3-cam5-cam1-gop10-edge-20261128` (`gop=10`) | Aggregate     | `4,899` / `1,600` / `1,503`  | `4,202` / `6,575` / `697` | `85.77%` | `38.99%`  | `0.5361` | `74.85 / 76.33 / 88.53 / 249.43`     | `4.17 / 4.01 / 5.34`       |
 
+### Phase 1 single-station `cam5` evaluation and tuning (Issue `#73`)
+
+Controlled Release Rust `edge` replays on `results/eth-d3-cam5-gop10-20261128` (`gate_px = 15`, `warmup_s = 20`, `2,921` scored frames / `5,001` total frames) compared stock binaries against an out-of-tree Release binary patched with [area-before-dilation.patch](../field-tests/2026-11-26/area-before-dilation.patch) (`crates/edge/` remains unmodified on this branch):
+
+| Arm / Config               | Policy & Binary                                                          | TP / FP / FN                  | Recall       | Precision    | F1           | Obs/frame (mean / p95 / max) | `>10` frames | `cv_ms` mean  |
+| -------------------------- | ------------------------------------------------------------------------ | ----------------------------- | ------------ | ------------ | ------------ | ---------------------------- | ------------ | ------------- |
+| Arm A (synthetic baseline) | `th=2.0, blob_dil=5`, stock                                              | `2,052` / `1,158,673` / `869` | `70.25%`     | `0.18%`      | `0.0035`     | `418.52` / — / —             | `4,998`      | `15.71 ms`    |
+| Arm B (2026-11-26 field)   | `th=4.0, blob_dil=3`, stock                                              | `2,393` / `5,587` / `528`     | `81.92%`     | `29.99%`     | `0.4390`     | `2.806` / — / —              | `172`        | `3.79 ms`     |
+| Arm C (field + patch)      | `th=4.0, blob_dil=3, a=10`, fast occ (`4/0.1/50`), patched               | `2,326` / `47` / `595`        | `79.63%`     | `98.02%`     | `0.8787`     | `0.520` / — / `3`            | `0`          | `3.56 ms`     |
+| Tuned `R5` (balanced)      | `th=5.0, blob_dil=3, a=8`, slow occ (`1.0/0.2/150, dil=20`), patched     | `2,866` / `297` / `55`        | `98.12%`     | `90.61%`     | `0.9421`     | `0.811` / `2.0` / `4`        | `0`          | `3.49 ms`     |
+| **Tuned `R6` (gold std.)** | **`th=5.0, blob_dil=3, a=6`, slow occ (`1.0/0.2/150, dil=20`), patched** | **`2,894` / `942` / `27`**    | **`99.08%`** | **`75.44%`** | **`0.8566`** | **`0.999` / `2.0` / `5`**    | **`0`**      | **`3.51 ms`** |
+
+Key attribution findings and Phase 1 decisions:
+
+- **Pre-dilation speckle rejection**: `93.88%` (`5,245 / 5,587`) of Arm B FPs were `< 10 px^2` pre-dilation speckles on static treeline edges; [area-before-dilation.patch](../field-tests/2026-11-26/area-before-dilation.patch) eliminated `99.16%` of FPs (`5,587 -> 47`).
+- **Occupancy self-masking**: `84.7%` (`504 / 595`) of Arm C FNs occurred in empty sky because `score_increment = 4.0, mask_threshold = 50.0` triggers after `13` frames (`0.26 s` at 50 fps) during slow flight/hovering. Switching to slow occupancy (`1.0 / 0.2 / 150.0`, `3 s` trigger) raised Recall from `79.63%` to `98.12%` (`R5`) and `99.08%` (`R6`, no missed streak longer than `4` frames).
+- **Manual visual audit of residual FPs**: Edge detection is pure background subtraction without semantic classification. Visual inspection confirmed that `50` sky FPs in `R5` are a real fast-moving falling leaf, and `235 / 247` (`95.1%`) of `R5` ground FPs (`563 / 786` in `R6`) are a real pedestrian moving along `y ≈ 917–942` (`t = 25–42 s`). True background-noise FPs in `R5` total only `12` frames (`0.4%`). Because public drone datasets are annotated for drone-only object detectors, scorer FP counts include unlabelled real motion; periodic visual audits are recommended alongside automated scoring.
+- **Gold standard and reserve prototype**: **Tuned `R6`** is selected as the current Phase 1 gold standard (`Recall 99.08%`, `Precision 75.44%`, `max 5` rays/frame, `0` frames above 10). An offline open-loop adaptive noise threshold prototype (`|Diff_t| > max(tau_0, k * MaxDilate(sigma_t))`, `sigma_t = 0.995 * sigma_{t-1} + 0.005 * min(|Diff_t|, 15)`) was evaluated across 13 parameter sets (`A1–A13`) and neither improved nor degraded the `R5`/`R6` Pareto frontier on `cam5` because residual FPs are real moving objects rather than stationary clutter. It is recorded as a reserve option for high-clutter scenes and **not adopted** at this stage.
+
 ### Offline out-of-sample 3D triangulation diagnostic (`cam5 + cam1`, `[80, 180] s`)
 
 With fixed SE(3)-aligned camera centers and camera rotations fitted only on detections outside `[80, 180] s`:
