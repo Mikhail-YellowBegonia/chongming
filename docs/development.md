@@ -266,7 +266,7 @@ A policy file maps each station ID to a complete [DevicePolicy](../src/chongming
 }
 ```
 
-Background parameters must be explicit. Learning rate is in `[0, 1]`; automatic rate `-1` is not supported. Ray error terms are symmetric positive semidefinite 2x2 matrices; nonzero residual terms require an explicit `residual_independence_basis`.
+Background parameters must be explicit. Learning rate is in `[0, 1]`; automatic rate `-1` is not supported. Calibration `estimator_id` accepts `opencv-checkerboard-v1` (auxiliary checkerboard pose estimation) or `static-baseline-v1` (validates and seeds static `StationConfig.main_camera_position_enu_m` and `baseline_orientation_enu_from_main` without auxiliary frames). Ray error terms are symmetric positive semidefinite 2x2 matrices; nonzero residual terms require an explicit `residual_independence_basis`.
 
 ### JSON content identity
 

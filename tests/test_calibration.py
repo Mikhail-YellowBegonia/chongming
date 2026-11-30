@@ -523,6 +523,37 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(recovered.state_event.state.health, model.CalibrationHealth.VALID)
         self.assertIsNotNone(recovered.solution)
 
+    def test_static_baseline_seeds_once_and_never_stales(self) -> None:
+        config = _config()
+        policy = _policy(stale_after_ns=50, estimator_id="static-baseline-v1")
+        history = CalibrationHistoryStore(
+            config.station_id, model.SessionId("session-static"), config.config_digest
+        )
+        sequencer = EventSequencerModule(
+            station_id=config.station_id,
+            station_session_id=model.SessionId("session-static"),
+            schema_version="event-v1",
+        )
+        machine = CalibrationStateMachine(policy, history, sequencer)
+        t0 = model.ProcessingTime(clock_domain_id="test-clock", time_ns=100)
+        seeded = machine.tick(t0, config)
+        self.assertIsNotNone(seeded)
+        assert seeded is not None
+        self.assertEqual(seeded.state_event.state.health, model.CalibrationHealth.VALID)
+        self.assertIsNotNone(seeded.solution)
+        assert seeded.solution is not None
+        self.assertEqual(
+            seeded.solution.main_camera_position_enu_m, config.main_camera_position_enu_m
+        )
+        self.assertEqual(
+            seeded.solution.rotation_enu_from_main, config.baseline_orientation_enu_from_main
+        )
+        self.assertEqual(seeded.solution.quality.source, "static_baseline")
+        t_late = model.ProcessingTime(clock_domain_id="test-clock", time_ns=100_000_000)
+        self.assertIsNone(machine.tick(t_late, config))
+        snap = history.snapshot_at(_capture(50_000, 50_010))
+        self.assertEqual(snap.solution, seeded.solution)
+
 
 if __name__ == "__main__":
     unittest.main()

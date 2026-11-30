@@ -11,6 +11,7 @@ from chongming.contracts.runtime import ModuleNode
 from chongming.modules.detection import validate_detection_policy, validate_tracking_policy
 from chongming.modules.device import (
     OPENCV_CALIBRATION_ESTIMATOR_ID,
+    STATIC_CALIBRATION_ESTIMATOR_ID,
     WARMUP_HOLD_NS,
     AuxiliaryCalibrationModule,
     CalibrationEstimationModule,
@@ -43,7 +44,8 @@ def validate_device_policy(policy: DevicePolicy) -> None:
         raise ValueError("detector and tracker algorithm families must agree")
     calibration = policy.calibration
     if (
-        calibration.estimator_id != OPENCV_CALIBRATION_ESTIMATOR_ID
+        calibration.estimator_id
+        not in (OPENCV_CALIBRATION_ESTIMATOR_ID, STATIC_CALIBRATION_ESTIMATOR_ID)
         or type(calibration.update_period_ns) is not int
         or calibration.update_period_ns < 0
         or type(calibration.stale_after_ns) is not int

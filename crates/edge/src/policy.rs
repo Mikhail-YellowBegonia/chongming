@@ -15,6 +15,7 @@ pub const WORKBENCH_DETECTION_ID: &str = "frame-difference-occupancy-v1";
 pub const WORKBENCH_MOG2_ID: &str = "mog2-workbench-v1";
 pub const WORKBENCH_TRACKING_ID: &str = "workbench-kalman-v1";
 pub const OPENCV_CALIBRATION_ESTIMATOR_ID: &str = "opencv-checkerboard-v1";
+pub const STATIC_CALIBRATION_ESTIMATOR_ID: &str = "static-baseline-v1";
 pub const RAY_UNCERTAINTY_MODEL_ID: &str = "tangent_gaussian_v1";
 
 #[derive(Debug, Error)]
@@ -419,7 +420,8 @@ pub fn validate_device_policy(policy: &DevicePolicy) -> Result<(), PolicyError> 
 
     let cal = &policy.calibration;
     check_type_tag(cal.type_tag.as_deref(), "CalibrationPolicy")?;
-    if cal.estimator_id != OPENCV_CALIBRATION_ESTIMATOR_ID
+    if (cal.estimator_id != OPENCV_CALIBRATION_ESTIMATOR_ID
+        && cal.estimator_id != STATIC_CALIBRATION_ESTIMATOR_ID)
         || cal.update_period_ns < 0
         || cal.stale_after_ns < 0
         || cal.recovery_success_count <= 0

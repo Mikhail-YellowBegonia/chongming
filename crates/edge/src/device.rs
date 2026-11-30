@@ -6,10 +6,12 @@ use std::time::Instant;
 use thiserror::Error;
 
 use crate::bus::BusClientError;
-use crate::calibration::{AuxiliaryCalibrationPipeline, CalibrationUpdate};
+use crate::calibration::{
+    validate_static_baseline_config, AuxiliaryCalibrationPipeline, CalibrationUpdate,
+};
 use crate::detection::{capture_midpoint_ns, frame_ref, MainDetectionModule};
 use crate::frame_source::{BusWriter, CameraFrame, DecodedFrame, FrameSource, FrameSourceError};
-use crate::policy::DevicePolicy;
+use crate::policy::{DevicePolicy, STATIC_CALIBRATION_ESTIMATOR_ID};
 use crate::proto::{
     bus_message, CameraRole, CaptureTime, ComponentRole, DetectionBatch, DiagnosticEvent,
     EventEnvelope, EventType, ProcessingStatus, ProcessingTime, ProgressReport, StationConfig,
@@ -82,6 +84,9 @@ impl StationDevice {
         station_session_id: String,
         warmup_hold_ns: i64,
     ) -> Result<Self, EdgeError> {
+        if policy.calibration.estimator_id == STATIC_CALIBRATION_ESTIMATOR_ID {
+            validate_static_baseline_config(&config).map_err(EdgeError::InvalidState)?;
+        }
         let sid = config.station_id.clone();
         let digest = config.config_digest.clone();
         let detector = MainDetectionModule::new(

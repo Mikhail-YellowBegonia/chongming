@@ -50,6 +50,7 @@ __all__ = [
 ]
 
 OPENCV_CALIBRATION_ESTIMATOR_ID = "opencv-checkerboard-v1"
+STATIC_CALIBRATION_ESTIMATOR_ID = "static-baseline-v1"
 
 
 # Warmup ray guard: the occupancy filter emits many vegetation candidates while
