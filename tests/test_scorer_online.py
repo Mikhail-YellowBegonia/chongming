@@ -611,3 +611,85 @@ class OnlineScorerTests(unittest.TestCase):
             self.assertEqual(report["status"], "unavailable")
             self.assertIn("truth_unavailable", report["reason_codes"])
             self.assertEqual(report["available_outputs"]["edge"]["detection_batches"], 6)
+
+    def test_center_scorer_aligns_ray_reference_times_to_sealed_windows_and_interpolates_truth(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            scene_dir = Path(tmp) / "scene"
+            # 25 fps truth frames at 0, 40, 80, 120, 160, 200 ms; target moves along X at 10 m/s
+            with TestSceneWriter(
+                scene_dir,
+                scenario_id="interp-center",
+                world_frame_id="enu",
+                clock_domain_id="clk",
+                start_time_ns=0,
+                end_time_ns=200_000_000,
+                stations=[],
+                occlusion_mode="unknown",
+                targets_meta={"t1": {}},
+            ) as writer:
+                for step, ms in enumerate((0, 40, 80, 120, 160, 200)):
+                    t_ns = ms * 1_000_000
+                    x = ms * 0.01  # 0.0 -> 2.0 m
+                    writer.add_truth_frame(
+                        truth_pb2.TruthFrame(
+                            world_frame_id="enu",
+                            experiment_time_ns=t_ns,
+                            step_index=step,
+                            targets=[
+                                truth_pb2.TargetTruth(
+                                    target_id="t1",
+                                    target_class="drone",
+                                    position_enu_m=common_pb2.Vec3(x=x, y=0.0, z=1.0),
+                                    velocity_enu_mps=common_pb2.Vec3(x=10.0, y=0.0, z=0.0),
+                                    bounding_radius_m=0.25,
+                                )
+                            ],
+                            projections=[
+                                truth_pb2.StationTargetProjection(
+                                    station_id=sid,
+                                    target_id="t1",
+                                    occlusion_status=truth_pb2.OCCLUSION_STATUS_VISIBLE,
+                                    projected_centroid_px=common_pb2.Vec2(x=100.0, y=100.0),
+                                )
+                                for sid in ("s1", "s2")
+                            ],
+                        )
+                    )
+                writer.finalize()
+
+            scene = TestScenePackage.open(scene_dir)
+            scorer = CenterIncrementalScorer(
+                scene, run_id="r1", gate_m=0.5, warmup_s=0.0, defer_schedule_evaluation=True
+            )
+            # Sealed 100 ms windows at midpoints 50 ms and 150 ms (not multiples of 40 ms)
+            for mid_ms in (50, 150):
+                scorer.feed_bus_message(
+                    online_pb2.BusMessage(
+                        progress_report=online_pb2.ProgressReport(
+                            source_role=common_pb2.COMPONENT_ROLE_CENTER,
+                            source_id="center-1",
+                            session_id="cs-1",
+                            completed_time_ns=mid_ms * 1_000_000,
+                        )
+                    )
+                )
+            # Measurement emitted at ray mean capture time 40 ms (inside [0, 100) window)
+            scorer.feed_bus_message(
+                online_pb2.BusMessage(
+                    fusion_measurement=online_pb2.FusionMeasurement(
+                        measurement_id="m1",
+                        clock_domain_id="clk",
+                        world_frame_id="enu",
+                        reference_time_ns=40_000_000,
+                        status=common_pb2.FUSION_STATUS_LOCATED,
+                        position_enu_m=common_pb2.Vec3(x=0.5, y=0.0, z=1.0),
+                    )
+                )
+            )
+            _, report, _ = scorer.finalize()
+            self.assertEqual(report["metrics"]["frames"], 2)
+            self.assertEqual(report["metrics"]["tp"], 1)
+            self.assertEqual(report["metrics"]["fn"], 1)
+            self.assertEqual(report["metrics"]["fp"], 0)
