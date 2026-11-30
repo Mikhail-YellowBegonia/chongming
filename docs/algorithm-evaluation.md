@@ -1,5 +1,7 @@
 # Algorithm evaluation
 
+See the [2026-11-26 dual-station field test](field-tests/2026-11-26/README.md) for the RTK pose workflow, field detector replay, and offline intersection results.
+
 This guide defines offline device, center, and integrated scoring. The current measured results are in the [2026-11-02 benchmark](benchmark-2026-11-02.md). Renderer and recording timing use a separate [performance report](visualization-monitoring.md).
 
 ## Evidence and responsibility

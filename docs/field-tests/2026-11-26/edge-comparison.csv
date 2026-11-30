@@ -1,0 +1,17 @@
+flight,station,window,frames,baseline_median,tuned_median,baseline_mean,tuned_mean,baseline_frames_above_10,tuned_frames_above_10,tuned_empty_frames
+flight-01,station-a,pre-roll,601,268.0,2.0,230.18,2.69,592,13,98
+flight-01,station-a,flight-window,301,16.0,0.0,16.51,0.17,274,0,250
+flight-01,station-b,pre-roll,601,220.0,0.0,255.11,0.61,598,0,423
+flight-01,station-b,flight-window,301,94.0,1.0,93.05,0.78,300,0,113
+flight-02,station-a,pre-roll,601,26.0,1.0,125.83,2.41,591,40,284
+flight-02,station-a,flight-window,391,29.0,0.0,29.55,0.02,386,0,385
+flight-02,station-b,pre-roll,601,274.0,0.0,302.47,0.57,598,0,308
+flight-02,station-b,flight-window,391,2.0,0.0,67.73,3.44,149,60,230
+flight-03,station-a,pre-roll,601,209.0,0.0,229.67,0.37,598,0,404
+flight-03,station-a,flight-window,301,126.0,1.0,126.57,0.52,301,0,148
+flight-03,station-b,pre-roll,601,224.0,1.0,255.91,0.98,598,0,221
+flight-03,station-b,flight-window,301,65.0,1.0,65.96,1.28,300,0,60
+flight-04,station-a,pre-roll,601,199.0,1.0,217.23,0.92,598,0,160
+flight-04,station-a,flight-window,211,124.0,0.0,121.2,0.25,211,0,159
+flight-04,station-b,pre-roll,601,184.0,2.0,215.06,2.89,598,5,180
+flight-04,station-b,flight-window,211,29.0,1.0,29.64,1.25,205,0,61

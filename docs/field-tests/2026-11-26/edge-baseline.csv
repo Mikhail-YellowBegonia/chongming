@@ -1,0 +1,17 @@
+clip,station,window,frames,failed,frames_with_detections,frames_above_ray_limit,observations,peak_per_frame,rays,observations_per_frame,median_per_frame,p95_per_frame
+flight-01,station-a,flight-window,301,0,301,274,4969,53,0,16.508,16.0,25.0
+flight-01,station-a,pre-roll,601,0,598,592,138341,659,0,230.185,268.0,385.0
+flight-01,station-b,flight-window,301,0,301,300,28009,215,0,93.053,94.0,119.0
+flight-01,station-b,pre-roll,601,0,598,598,153320,696,0,255.108,220.0,516.0
+flight-02,station-a,flight-window,391,0,391,386,11555,92,0,29.552,29.0,40.0
+flight-02,station-a,pre-roll,601,0,598,591,75621,812,0,125.825,26.0,518.0
+flight-02,station-b,flight-window,391,0,253,149,26484,485,0,67.734,2.0,423.5
+flight-02,station-b,pre-roll,601,0,598,598,181787,622,0,302.474,274.0,519.0
+flight-03,station-a,flight-window,301,0,301,301,38098,254,0,126.571,126.0,163.0
+flight-03,station-a,pre-roll,601,0,598,598,138030,369,0,229.667,209.0,343.0
+flight-03,station-b,flight-window,301,0,301,300,19853,165,0,65.957,65.0,96.0
+flight-03,station-b,pre-roll,601,0,598,598,153800,564,0,255.907,224.0,486.0
+flight-04,station-a,flight-window,211,0,211,211,25573,239,0,121.199,124.0,152.0
+flight-04,station-a,pre-roll,601,0,598,598,130557,387,0,217.233,199.0,345.0
+flight-04,station-b,flight-window,211,0,211,205,6255,73,0,29.645,29.0,48.5
+flight-04,station-b,pre-roll,601,0,598,598,129253,544,0,215.063,184.0,470.0

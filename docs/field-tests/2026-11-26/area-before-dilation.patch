@@ -1,0 +1,80 @@
+--- a/crates/edge/src/detection.rs
++++ b/crates/edge/src/detection.rs
+@@ -329,6 +329,15 @@
+
+ /// 8-connected components on a binary mask (`!= 0` is foreground).
+ pub fn connected_components_8(mask: &[u8], width: usize, height: usize) -> Vec<ConnectedComponent> {
++    connected_components_with_pixels(mask, width, height, |_| {})
++}
++
++fn connected_components_with_pixels(
++    mask: &[u8],
++    width: usize,
++    height: usize,
++    mut inspect: impl FnMut(&[(usize, usize)]),
++) -> Vec<ConnectedComponent> {
+     assert_eq!(mask.len(), width * height);
+     let mut visited = vec![false; width * height];
+     let mut queue = Vec::new();
+@@ -378,6 +387,7 @@
+                 }
+             }
+
++            inspect(&queue);
+             out.push(ConnectedComponent {
+                 area,
+                 width: max_x - min_x + 1,
+@@ -388,6 +398,28 @@
+         }
+     }
+     out
++}
++
++fn filter_small_components(mask: &[u8], w: usize, h: usize, minimum_area: f64) -> Vec<u8> {
++    let mut filtered = mask.to_vec();
++    let _ = connected_components_with_pixels(mask, w, h, |pixels| {
++        if (pixels.len() as f64) < minimum_area {
++            for &(x, y) in pixels {
++                filtered[y * w + x] = 0;
++            }
++        }
++    });
++    filtered
++}
++
++#[cfg(test)]
++#[test]
++fn small_components_are_removed_before_dilation() {
++    let mask = [255, 0, 0, 255, 255, 0, 0, 0, 255, 255];
++    assert_eq!(
++        filter_small_components(&mask, 5, 2, 3.0),
++        [0, 0, 0, 255, 255, 0, 0, 0, 255, 255]
++    );
+ }
+
+ fn elliptical_offsets(ksize: usize) -> Vec<(isize, isize)> {
+@@ -888,20 +920,19 @@
+             motion_mask
+         };
+
++        let area_filtered_mask =
++            filter_small_components(&filtered_mask, w, h, self.policy.minimum_component_area_px2);
+         // Blob extraction
+         let working_mask = if !self.blob_offsets.is_empty() {
+-            dilate_binary(&filtered_mask, w, h, &self.blob_offsets)
++            dilate_binary(&area_filtered_mask, w, h, &self.blob_offsets)
+         } else {
+-            filtered_mask
++            area_filtered_mask
+         };
+         let components = connected_components_8(&working_mask, w, h);
+         let scale = self.policy.downsample_factor as f64;
+         let mut candidates = Vec::new();
+         for comp in components {
+             let area = comp.area as f64;
+-            if area < self.policy.minimum_component_area_px2 {
+-                continue;
+-            }
+             if let Some(max_area) = self.policy.maximum_component_area_px2 {
+                 if area > max_area {
+                     continue;

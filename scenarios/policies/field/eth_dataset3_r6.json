@@ -1,0 +1,80 @@
+{
+  "eth-d3-cam5": {
+    "detection": {
+      "algorithm_id": "frame-difference-occupancy-v1",
+      "downsample_factor": 2,
+      "mode": "two_frame",
+      "threshold": 5.0,
+      "morphology_kernel_size": 3,
+      "apply_opening": false,
+      "apply_closing": false,
+      "score_increment": 1.0,
+      "score_decay": 0.2,
+      "mask_threshold": 150.0,
+      "occupancy_dilation_size": 20,
+      "minimum_component_area_px2": 6.0,
+      "maximum_component_area_px2": null,
+      "blob_dilation_size": 3
+    },
+    "tracking": {
+      "algorithm_id": "workbench-kalman-v1",
+      "confirmation_frame_count": 3,
+      "maximum_lost_frame_count": 10,
+      "association_gate_px": 50.0,
+      "covariance_floor_px": 5.0,
+      "process_noise_position": 10.0,
+      "process_noise_velocity": 5.0,
+      "measurement_noise_px": 5.0
+    },
+    "calibration": {
+      "update_period_ns": 0,
+      "stale_after_ns": 2000000000,
+      "recovery_success_count": 1,
+      "minimum_reference_count": 4,
+      "maximum_reprojection_rmse_px": 2.0,
+      "estimator_id": "opencv-checkerboard-v1"
+    },
+    "rays": {
+      "uncertainty_model_id": "tangent_gaussian_v1"
+    }
+  },
+  "eth-d3-cam1": {
+    "detection": {
+      "algorithm_id": "frame-difference-occupancy-v1",
+      "downsample_factor": 2,
+      "mode": "two_frame",
+      "threshold": 5.0,
+      "morphology_kernel_size": 3,
+      "apply_opening": false,
+      "apply_closing": false,
+      "score_increment": 1.0,
+      "score_decay": 0.2,
+      "mask_threshold": 150.0,
+      "occupancy_dilation_size": 20,
+      "minimum_component_area_px2": 6.0,
+      "maximum_component_area_px2": null,
+      "blob_dilation_size": 3
+    },
+    "tracking": {
+      "algorithm_id": "workbench-kalman-v1",
+      "confirmation_frame_count": 3,
+      "maximum_lost_frame_count": 10,
+      "association_gate_px": 50.0,
+      "covariance_floor_px": 5.0,
+      "process_noise_position": 10.0,
+      "process_noise_velocity": 5.0,
+      "measurement_noise_px": 5.0
+    },
+    "calibration": {
+      "update_period_ns": 0,
+      "stale_after_ns": 2000000000,
+      "recovery_success_count": 1,
+      "minimum_reference_count": 4,
+      "maximum_reprojection_rmse_px": 2.0,
+      "estimator_id": "opencv-checkerboard-v1"
+    },
+    "rays": {
+      "uncertainty_model_id": "tangent_gaussian_v1"
+    }
+  }
+}

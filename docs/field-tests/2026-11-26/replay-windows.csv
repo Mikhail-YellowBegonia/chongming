@@ -1,0 +1,9 @@
+flight,event,preview_start_s,preview_end_s,pre_roll_s,station,first_original_frame,last_original_frame,frames,test_scene_sha256
+flight-01,vertical_loop_stall,36,46,20.029421,station-a,1058,1959,902,5abc30e298fa8bfb744987a08f863ee97f443584c2dd84d109929715adeda18a
+flight-01,vertical_loop_stall,36,46,20.03268,station-b,478,1379,902,5abc30e298fa8bfb744987a08f863ee97f443584c2dd84d109929715adeda18a
+flight-02,throw_ground_impact,46,59,20.028229,station-a,1358,2349,992,68f6c9e8adb29379d13cce17e525069f23b9776cb80528bfff6307551d8611a9
+flight-02,throw_ground_impact,46,59,20.032984,station-b,778,1769,992,68f6c9e8adb29379d13cce17e525069f23b9776cb80528bfff6307551d8611a9
+flight-03,vertical_loop_stall,104,114,20.021771,station-a,3098,3999,902,5225dbba8652684d249671ab5abfac56715e8d950c9947490f2cc18c1a9d2f92
+flight-03,vertical_loop_stall,104,114,20.025198,station-b,2518,3419,902,5225dbba8652684d249671ab5abfac56715e8d950c9947490f2cc18c1a9d2f92
+flight-04,throw_ground_impact_and_breakup,145,152,20.016289,station-a,4328,5139,812,e7ab0eb852a8e31a0da9535f44fe57c2575db4ff339dab81a3768cfb57747673
+flight-04,throw_ground_impact_and_breakup,145,152,20.020783,station-b,3748,4559,812,e7ab0eb852a8e31a0da9535f44fe57c2575db4ff339dab81a3768cfb57747673
