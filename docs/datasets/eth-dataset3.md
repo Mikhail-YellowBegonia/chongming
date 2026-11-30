@@ -103,7 +103,7 @@ Replays used stock unpatched `target/release/edge` and `target/release/vswitch` 
 
 ### Phase 1 single-station `cam5` evaluation and tuning (Issue `#73`)
 
-Controlled Release Rust `edge` replays on `results/eth-d3-cam5-gop10-20261128` (`gate_px = 15`, `warmup_s = 20`, `2,921` scored frames / `5,001` total frames) compared stock binaries against an out-of-tree Release binary patched with [area-before-dilation.patch](../field-tests/2026-11-26/area-before-dilation.patch) (`crates/edge/` remains unmodified on this branch):
+Controlled Release Rust `edge` replays on `results/eth-d3-cam5-gop10-20261128` (`gate_px = 15`, `warmup_s = 20`, `2,921` scored frames / `5,001` total frames) compared stock binaries against a Release binary patched with [area-before-dilation.patch](../field-tests/2026-11-26/area-before-dilation.patch) (evaluated out-of-tree in Phase 1 and subsequently landed in [detection.rs](../../crates/edge/src/detection.rs)):
 
 | Arm / Config               | Policy & Binary                                                          | TP / FP / FN                  | Recall       | Precision    | F1           | Obs/frame (mean / p95 / max) | `>10` frames | `cv_ms` mean  |
 | -------------------------- | ------------------------------------------------------------------------ | ----------------------------- | ------------ | ------------ | ------------ | ---------------------------- | ------------ | ------------- |
@@ -119,6 +119,25 @@ Key attribution findings and Phase 1 decisions:
 - **Occupancy self-masking**: `84.7%` (`504 / 595`) of Arm C FNs occurred in empty sky because `score_increment = 4.0, mask_threshold = 50.0` triggers after `13` frames (`0.26 s` at 50 fps) during slow flight/hovering. Switching to slow occupancy (`1.0 / 0.2 / 150.0`, `3 s` trigger) raised Recall from `79.63%` to `98.12%` (`R5`) and `99.08%` (`R6`, no missed streak longer than `4` frames).
 - **Manual visual audit of residual FPs**: Edge detection is pure background subtraction without semantic classification. Visual inspection confirmed that `50` sky FPs in `R5` are a real fast-moving falling leaf, and `235 / 247` (`95.1%`) of `R5` ground FPs (`563 / 786` in `R6`) are a real pedestrian moving along `y ≈ 917–942` (`t = 25–42 s`). True background-noise FPs in `R5` total only `12` frames (`0.4%`). Because public drone datasets are annotated for drone-only object detectors, scorer FP counts include unlabelled real motion; periodic visual audits are recommended alongside automated scoring.
 - **Gold standard and reserve prototype**: **Tuned `R6`** is selected as the current Phase 1 gold standard (`Recall 99.08%`, `Precision 75.44%`, `max 5` rays/frame, `0` frames above 10). An offline open-loop adaptive noise threshold prototype (`|Diff_t| > max(tau_0, k * MaxDilate(sigma_t))`, `sigma_t = 0.995 * sigma_{t-1} + 0.005 * min(|Diff_t|, 15)`) was evaluated across 13 parameter sets (`A1–A13`) and neither improved nor degraded the `R5`/`R6` Pareto frontier on `cam5` because residual FPs are real moving objects rather than stationary clutter. It is recorded as a reserve option for high-clutter scenes and **not adopted** at this stage.
+
+### Phase 2 two-station cross-camera generalization (`cam5 + cam1`, Issue `#73`)
+
+After landing [area-before-dilation.patch](../field-tests/2026-11-26/area-before-dilation.patch) in [detection.rs](../../crates/edge/src/detection.rs), Release Rust `edge` was replayed on `results/eth-d3-cam5-cam1-gop10-20261128` (`8,002` total frames, `4,899` scored frames, `gate_px = 15`, `warmup_s = 20`) using identical parameters for both stations without per-camera tuning ([eth_dataset3_r6.json](../../scenarios/policies/field/eth_dataset3_r6.json) for `R6`, and `minimum_component_area_px2 = 8.0` for `R5`):
+
+| Config / Binary                                        | Scope             | TP / FP / FN               | Recall       | Precision    | F1           | Obs/frame (mean / p95 / max) | `>10` frames | `cv_ms` mean  |
+| ------------------------------------------------------ | ----------------- | -------------------------- | ------------ | ------------ | ------------ | ---------------------------- | ------------ | ------------- |
+| Stock field (`eth_dataset3_occupancy.json`)            | `eth-d3-cam1`     | `1,809` / `988` / `169`    | `91.46%`     | `64.68%`     | `0.7577`     | `3.054` / `7.0` / `84`       | `118`        | `4.81 ms`     |
+| Stock field (`eth_dataset3_occupancy.json`)            | `eth-d3-cam5`     | `2,393` / `5,587` / `528`  | `81.92%`     | `29.99%`     | `0.4390`     | `2.806` / `9.0` / `27`       | `172`        | `3.79 ms`     |
+| Stock field (`eth_dataset3_occupancy.json`)            | Aggregate         | `4,202` / `6,575` / `697`  | `85.77%`     | `38.99%`     | `0.5361`     | `2.899` / `9.0` / `84`       | `290`        | `4.17 ms`     |
+| Patched Tuned `R5` (`a=8`)                             | `eth-d3-cam1`     | `1,948` / `9` / `30`       | `98.48%`     | `99.54%`     | `0.9901`     | `0.901` / `1.0` / `3`        | `0`          | `3.61 ms`     |
+| Patched Tuned `R5` (`a=8`)                             | `eth-d3-cam5`     | `2,866` / `297` / `55`     | `98.12%`     | `90.61%`     | `0.9421`     | `0.811` / `2.0` / `4`        | `0`          | `3.58 ms`     |
+| Patched Tuned `R5` (`a=8`)                             | Aggregate         | `4,814` / `306` / `85`     | `98.26%`     | `94.02%`     | `0.9610`     | `0.845` / `1.9` / `4`        | `0`          | `3.60 ms`     |
+| **Patched Tuned `R6` (`eth_dataset3_r6.json`, `a=6`)** | **`eth-d3-cam1`** | **`1,963` / `47` / `15`**  | **`99.24%`** | **`97.66%`** | **`0.9845`** | **`0.960` / `1.0` / `4`**    | **`0`**      | **`3.58 ms`** |
+| **Patched Tuned `R6` (`eth_dataset3_r6.json`, `a=6`)** | **`eth-d3-cam5`** | **`2,894` / `942` / `27`** | **`99.08%`** | **`75.44%`** | **`0.8566`** | **`0.999` / `2.0` / `5`**    | **`0`**      | **`3.56 ms`** |
+| **Patched Tuned `R6` (`eth_dataset3_r6.json`, `a=6`)** | **Aggregate**     | **`4,857` / `989` / `42`** | **`99.14%`** | **`83.08%`** | **`0.9040`** | **`0.984` / `2.0` / `5`**    | **`0`**      | **`3.57 ms`** |
+
+- Both `R6` and `R5` generalized directly from `cam5` (`sonyG`, 50 Hz CFR) to `cam1` (`mate7`, ~30.02 Hz VFR) with zero per-camera tuning, raising `cam1` Recall from `91.46%` to `99.24%` (`R6`) / `98.48%` (`R5`), Precision from `64.68%` to `97.66%` (`R6`) / `99.54%` (`R5`), and eliminating all `>10` candidate frames (`290 -> 0`, max `5` rays/frame for `R6` and `4` for `R5`).
+- `cam5` metrics match the Phase 1 single-station runs exactly, confirming deterministic multi-station isolation in Rust `edge`.
 
 ### Offline out-of-sample 3D triangulation diagnostic (`cam5 + cam1`, `[80, 180] s`)
 
