@@ -23,6 +23,7 @@ from chongming.modules.fusion_ingress import (
 )
 from chongming.modules.fusion_postintersection import ExhaustiveAssociationModule
 from chongming.modules.fusion_tracking import CenterTrackingModule
+from chongming.modules.fusion_voxel_cluster import VoxelClusterAssociationModule
 from chongming.ports.lifecycle import ModuleBinding, ModuleLifecycle
 from chongming.voxel_diagnostics import VoxelDiagnostics
 
@@ -38,7 +39,9 @@ class CenterAssembly:
     voxels: VoxelCandidateModule
     direct_candidates: DirectGeometryCandidateModule
     candidates: CandidateGenerationModule
-    association: CrossStationAssociationModule | ExhaustiveAssociationModule
+    association: (
+        CrossStationAssociationModule | ExhaustiveAssociationModule | VoxelClusterAssociationModule
+    )
     weights: CalibrationWeightingModule
     geometry: GeometryRefinementModule
     tracking: CenterTrackingModule
@@ -139,8 +142,13 @@ def declare_center(
     clock_mapping: f.EventClockMappingSpec,
     voxel_diagnostics: VoxelDiagnostics | None = None,
     postintersection: bool = False,
+    voxel_cluster: bool = False,
 ) -> tuple[CenterAssembly, tuple[ModuleBinding, ...]]:
     """Construct every center stage; never read a scenario or start business work."""
+    if postintersection and voxel_cluster:
+        raise ValueError(
+            "postintersection and voxel_cluster association modes are mutually exclusive"
+        )
     if (
         policy.admission.world_frame_id != policy.candidates.search.world_frame_id
         or policy.admission.capture_clock_domain_id != policy.windows.capture_clock_domain_id
@@ -171,9 +179,15 @@ def declare_center(
     )
     direct = DirectGeometryCandidateModule(search=policy.candidates.search)
     candidates = CandidateGenerationModule(policy=policy.candidates, voxel=voxels, direct=direct)
-    association = (
+    association: (
+        CrossStationAssociationModule | ExhaustiveAssociationModule | VoxelClusterAssociationModule
+    ) = (
         ExhaustiveAssociationModule(minimum_stations=policy.geometry.minimum_independent_stations)
         if postintersection
+        else VoxelClusterAssociationModule(
+            policy=policy.association, motion_policy=policy.geometry, weights=weights
+        )
+        if voxel_cluster
         else CrossStationAssociationModule(
             policy=policy.association, motion_policy=policy.geometry, weights=weights
         )

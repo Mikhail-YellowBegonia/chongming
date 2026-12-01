@@ -33,6 +33,7 @@ from .fusion_ingress import (
     StationRegistryModule,
 )
 from .fusion_tracking import CenterTrackingModule
+from .fusion_voxel_cluster import VoxelClusterAssociationModule
 
 __all__ = [
     "AdmissionJournalModule",
@@ -60,4 +61,5 @@ __all__ = [
     "StationRegistryModule",
     "Tracking2DModule",
     "VoxelCandidateModule",
+    "VoxelClusterAssociationModule",
 ]

@@ -49,8 +49,11 @@ class FusionEngineAdapter:
 
 
 class ReferenceFusionAlgorithm:
-    def __init__(self, *, postintersection: bool = False) -> None:
+    def __init__(self, *, postintersection: bool = False, voxel_cluster: bool = False) -> None:
+        if postintersection and voxel_cluster:
+            raise ValueError("postintersection and voxel_cluster are mutually exclusive")
         self.postintersection = postintersection
+        self.voxel_cluster = voxel_cluster
         self.voxel_diagnostics = VoxelDiagnostics()
         self.center: CenterAssembly | None = None
         self._adapter: FusionEngineAdapter | None = None
@@ -67,6 +70,7 @@ class ReferenceFusionAlgorithm:
             clock_mapping=registration.clock_mapping,
             voxel_diagnostics=self.voxel_diagnostics,
             postintersection=self.postintersection,
+            voxel_cluster=self.voxel_cluster,
         )
         try:
             for binding in bindings:
@@ -119,3 +123,8 @@ def create_algorithm() -> ReferenceFusionAlgorithm:
 def create_postintersection_algorithm() -> ReferenceFusionAlgorithm:
     """Exhaustive refinement followed by 3 m spatial suppression before tracking."""
     return ReferenceFusionAlgorithm(postintersection=True)
+
+
+def create_voxel_cluster_algorithm() -> ReferenceFusionAlgorithm:
+    """Three-step coarse-linear -> second-round target-voxel clustering -> GLS refinement."""
+    return ReferenceFusionAlgorithm(voxel_cluster=True)
