@@ -521,9 +521,7 @@ class CenterIncrementalScorer:
                     velocity_enu_mps=tgt0.velocity_enu_mps,
                     bounding_radius_m=tgt0.bounding_radius_m,
                     body_aabb_diagonal_m=(
-                        tgt0.body_aabb_diagonal_m
-                        if tgt0.HasField("body_aabb_diagonal_m")
-                        else None
+                        tgt0.body_aabb_diagonal_m if tgt0.HasField("body_aabb_diagonal_m") else None
                     ),
                 )
             )
