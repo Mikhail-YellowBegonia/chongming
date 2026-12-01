@@ -75,6 +75,13 @@ class FrameDifferencePolicy:
     vibe_library_path: str | None = None
     vibe_library_sha256: str | None = None
     vibe_seed: int = 42
+    knn_history: int = 100
+    knn_dist2_threshold: float = 400.0
+    knn_detect_shadows: bool = False
+    fd_float_sigma_k: float = 8.0
+    fd_float_min_threshold: float = 10.0
+    fd_float_max_threshold: float = 40.0
+    fd_float_ema_alpha: float = 0.1
 
 
 @dataclass(frozen=True, kw_only=True)

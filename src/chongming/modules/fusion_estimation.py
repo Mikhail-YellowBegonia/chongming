@@ -220,9 +220,7 @@ def fit_rays(
     offsets = np.einsum("nij,nj->ni", bases, origins - anchor).reshape(-1)
     position = initial.copy()
     roundoff = (
-        256
-        * _EPS64
-        * max(1.0, float(np.max(np.abs(origins))), float(np.max(np.abs(initial))))
+        256 * _EPS64 * max(1.0, float(np.max(np.abs(origins))), float(np.max(np.abs(initial))))
     )
     is_huber = policy.robust_loss_definition == "huber"
     weights = np.ones(len(rays), dtype=np.float64)

@@ -153,6 +153,20 @@ pub struct FrameDifferencePolicy {
     pub vibe_library_sha256: Option<String>,
     #[serde(default = "default_vibe_seed")]
     pub vibe_seed: u64,
+    #[serde(default = "default_knn_history")]
+    pub knn_history: i64,
+    #[serde(default = "default_knn_dist2_threshold")]
+    pub knn_dist2_threshold: f64,
+    #[serde(default)]
+    pub knn_detect_shadows: bool,
+    #[serde(default = "default_fd_float_sigma_k")]
+    pub fd_float_sigma_k: f64,
+    #[serde(default = "default_fd_float_min_threshold")]
+    pub fd_float_min_threshold: f64,
+    #[serde(default = "default_fd_float_max_threshold")]
+    pub fd_float_max_threshold: f64,
+    #[serde(default = "default_fd_float_ema_alpha")]
+    pub fd_float_ema_alpha: f64,
 }
 
 fn default_true() -> bool {
@@ -161,6 +175,30 @@ fn default_true() -> bool {
 
 fn default_vibe_seed() -> u64 {
     42
+}
+
+fn default_knn_history() -> i64 {
+    100
+}
+
+fn default_knn_dist2_threshold() -> f64 {
+    400.0
+}
+
+fn default_fd_float_sigma_k() -> f64 {
+    8.0
+}
+
+fn default_fd_float_min_threshold() -> f64 {
+    10.0
+}
+
+fn default_fd_float_max_threshold() -> f64 {
+    40.0
+}
+
+fn default_fd_float_ema_alpha() -> f64 {
+    0.1
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -314,7 +352,9 @@ pub fn validate_device_policy(policy: &DevicePolicy) -> Result<(), PolicyError> 
         DetectionPolicyConfig::Workbench(det) => {
             check_type_tag(det.type_tag.as_deref(), "FrameDifferencePolicy")?;
             let expected_id = match det.mode.as_str() {
-                "two_frame" | "three_frame" | "five_frame" => WORKBENCH_DETECTION_ID,
+                "two_frame" | "three_frame" | "five_frame" | "knn" | "knn_fd" => {
+                    WORKBENCH_DETECTION_ID
+                }
                 "mog2" => WORKBENCH_MOG2_ID,
                 other => {
                     return Err(PolicyError::Invalid(format!(
@@ -363,6 +403,26 @@ pub fn validate_device_policy(policy: &DevicePolicy) -> Result<(), PolicyError> 
                 if !merge_gap.is_finite() || merge_gap < 0.0 {
                     return Err(PolicyError::Invalid(
                         "blob_merge_gap_px must be finite and non-negative".to_string(),
+                    ));
+                }
+            }
+            if matches!(det.mode.as_str(), "knn" | "knn_fd") {
+                if det.knn_history < 1 || !is_pos(det.knn_dist2_threshold) {
+                    return Err(PolicyError::Invalid(
+                        "KNN history and dist2_threshold must be positive".to_string(),
+                    ));
+                }
+                if det.mode == "knn_fd"
+                    && (!is_pos(det.fd_float_sigma_k)
+                        || !is_pos(det.fd_float_min_threshold)
+                        || !is_pos(det.fd_float_max_threshold)
+                        || det.fd_float_max_threshold < det.fd_float_min_threshold
+                        || !det.fd_float_ema_alpha.is_finite()
+                        || det.fd_float_ema_alpha <= 0.0
+                        || det.fd_float_ema_alpha > 1.0)
+                {
+                    return Err(PolicyError::Invalid(
+                        "invalid knn_fd floating threshold parameters".to_string(),
                     ));
                 }
             }

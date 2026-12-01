@@ -1,4 +1,4 @@
-//! Pure-Rust foreground detection (MOG2 & frame-difference/occupancy) and 2D tracking.
+//! Pure-Rust foreground detection (MOG2, KNN, frame-difference/occupancy) and 2D tracking.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -94,6 +94,50 @@ pub fn image_to_gray(image: &ImagePlane) -> Result<Vec<u8>, DetectionError> {
         }
     }
     Ok(gray)
+}
+
+/// Convert `ImagePlane` (`GRAY8`, `RGB8`, or `BGR8`) to packed 3-channel pixels.
+pub fn image_to_rgb(image: &ImagePlane) -> Result<Vec<[u8; 3]>, DetectionError> {
+    let w = image.width_px as usize;
+    let h = image.height_px as usize;
+    if w == 0 || h == 0 {
+        return Err(DetectionError::InvalidInput(
+            "image dimensions must be positive".to_string(),
+        ));
+    }
+    let ch = image.pixel_format.channels();
+    let min_stride = w * ch;
+    if image.row_stride_bytes < min_stride {
+        return Err(DetectionError::InvalidInput(
+            "image row stride is smaller than packed row".to_string(),
+        ));
+    }
+    if image.pixels.len() < image.row_stride_bytes * h {
+        return Err(DetectionError::InvalidInput(
+            "image buffer shorter than declared stride * height".to_string(),
+        ));
+    }
+    let mut rgb = Vec::with_capacity(w * h);
+    match image.pixel_format {
+        LocalPixelFormat::Gray8 => {
+            for y in 0..h {
+                let row = &image.pixels[y * image.row_stride_bytes..y * image.row_stride_bytes + w];
+                for &v in row {
+                    rgb.push([v, v, v]);
+                }
+            }
+        }
+        LocalPixelFormat::Rgb8 | LocalPixelFormat::Bgr8 => {
+            for y in 0..h {
+                let row =
+                    &image.pixels[y * image.row_stride_bytes..y * image.row_stride_bytes + w * 3];
+                for px in row.as_chunks::<3>().0 {
+                    rgb.push(*px);
+                }
+            }
+        }
+    }
+    Ok(rgb)
 }
 
 #[derive(Debug, Clone)]
@@ -649,6 +693,140 @@ fn downsample_gray(gray: &[u8], w: usize, h: usize, factor: usize) -> (Vec<u8>, 
     (cur, cw, ch)
 }
 
+fn downsample_rgb(
+    rgb: &[[u8; 3]],
+    w: usize,
+    h: usize,
+    factor: usize,
+) -> (Vec<[u8; 3]>, usize, usize) {
+    if factor <= 1 {
+        return (rgb.to_vec(), w, h);
+    }
+    let mut cur = rgb.to_vec();
+    let mut cw = w;
+    let mut ch = h;
+    let mut remaining = factor;
+    while remaining >= 2 {
+        let nw = cw.div_ceil(2);
+        let nh = ch.div_ceil(2);
+        let mut next = vec![[0u8; 3]; nw * nh];
+        for y in 0..nh {
+            for x in 0..nw {
+                let sx = (x * 2).min(cw - 1);
+                let sy = (y * 2).min(ch - 1);
+                let sx1 = (sx + 1).min(cw - 1);
+                let sy1 = (sy + 1).min(ch - 1);
+                let p00 = cur[sy * cw + sx];
+                let p10 = cur[sy * cw + sx1];
+                let p01 = cur[sy1 * cw + sx];
+                let p11 = cur[sy1 * cw + sx1];
+                next[y * nw + x] = [
+                    ((p00[0] as u32 + p10[0] as u32 + p01[0] as u32 + p11[0] as u32 + 2) / 4) as u8,
+                    ((p00[1] as u32 + p10[1] as u32 + p01[1] as u32 + p11[1] as u32 + 2) / 4) as u8,
+                    ((p00[2] as u32 + p10[2] as u32 + p01[2] as u32 + p11[2] as u32 + 2) / 4) as u8,
+                ];
+            }
+        }
+        cur = next;
+        cw = nw;
+        ch = nh;
+        remaining /= 2;
+    }
+    (cur, cw, ch)
+}
+
+const KNN_N_SAMPLES: usize = 20;
+const KNN_K_NN: usize = 2;
+
+/// Pure-Rust Zivkovic-style per-pixel KNN background subtractor on 3-channel pixels.
+struct KnnModel {
+    history: usize,
+    dist2_threshold: i32,
+    samples: Vec<[u8; 3]>,
+    sample_counts: Vec<u8>,
+    next_slot: Vec<u8>,
+    frame_count: usize,
+    rng_state: u64,
+}
+
+impl KnnModel {
+    fn new(width: usize, height: usize, history: usize, dist2_threshold: f64) -> Self {
+        let n = width * height;
+        Self {
+            history: history.max(1),
+            dist2_threshold: dist2_threshold.round().max(1.0) as i32,
+            samples: vec![[0u8; 3]; n * KNN_N_SAMPLES],
+            sample_counts: vec![0u8; n],
+            next_slot: vec![0u8; n],
+            frame_count: 0,
+            rng_state: 0x9E37_79B9_7F4A_7C15,
+        }
+    }
+
+    #[inline]
+    fn next_rand(&mut self) -> u64 {
+        let mut x = self.rng_state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng_state = x;
+        x
+    }
+
+    fn apply(&mut self, rgb: &[[u8; 3]]) -> Vec<u8> {
+        let n = rgb.len();
+        self.frame_count += 1;
+        let mut mask = vec![0u8; n];
+
+        if self.frame_count == 1 {
+            for (i, &px) in rgb.iter().enumerate() {
+                self.samples[i * KNN_N_SAMPLES] = px;
+                self.sample_counts[i] = 1;
+                self.next_slot[i] = 1;
+            }
+            return mask;
+        }
+
+        let eff_history = self.frame_count.min(self.history) as u64;
+        let always_update = eff_history <= KNN_N_SAMPLES as u64;
+        let dist2_th = self.dist2_threshold;
+
+        for (i, &px) in rgb.iter().enumerate() {
+            let base = i * KNN_N_SAMPLES;
+            let count = self.sample_counts[i] as usize;
+            let k_needed = KNN_K_NN.min(count);
+            let mut matches = 0usize;
+            for s in &self.samples[base..base + count] {
+                let d0 = px[0] as i32 - s[0] as i32;
+                let d1 = px[1] as i32 - s[1] as i32;
+                let d2 = px[2] as i32 - s[2] as i32;
+                if d0 * d0 + d1 * d1 + d2 * d2 <= dist2_th {
+                    matches += 1;
+                    if matches >= k_needed {
+                        break;
+                    }
+                }
+            }
+            if matches < k_needed {
+                mask[i] = 255;
+            }
+
+            let should_update = count < KNN_N_SAMPLES
+                || always_update
+                || (self.next_rand() % eff_history) < KNN_N_SAMPLES as u64;
+            if should_update {
+                let slot = self.next_slot[i] as usize;
+                self.samples[base + slot] = px;
+                self.next_slot[i] = ((slot + 1) % KNN_N_SAMPLES) as u8;
+                if count < KNN_N_SAMPLES {
+                    self.sample_counts[i] = (count + 1) as u8;
+                }
+            }
+        }
+        mask
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StreamSignature {
     station_id: String,
@@ -826,7 +1004,9 @@ pub struct WorkbenchDetector {
     policy: FrameDifferencePolicy,
     stream: Option<StreamSignature>,
     last_time_ns: Option<i64>,
-    mog2: Option<Mog2Model>,
+    mog2: Option<Box<Mog2Model>>,
+    knn: Option<Box<KnnModel>>,
+    fd_ema_th: f64,
     prev_frames: Vec<Vec<u8>>,
     occupancy_map: Vec<f32>,
     morph_offsets: Vec<(isize, isize)>,
@@ -847,11 +1027,14 @@ impl WorkbenchDetector {
         } else {
             Vec::new()
         };
+        let fd_ema_th = policy.fd_float_min_threshold;
         Self {
             policy,
             stream: None,
             last_time_ns: None,
             mog2: None,
+            knn: None,
+            fd_ema_th,
             prev_frames: Vec::new(),
             occupancy_map: Vec::new(),
             morph_offsets,
@@ -914,19 +1097,84 @@ impl WorkbenchDetector {
         let mut motion_mask = match self.policy.mode.as_str() {
             "mog2" => {
                 let mog = self.mog2.get_or_insert_with(|| {
-                    Mog2Model::new(
+                    Box::new(Mog2Model::new(
                         w,
                         h,
                         self.policy.mog2_history.unwrap_or(500) as usize,
                         self.policy.mog2_variance_threshold.unwrap_or(16.0),
                         self.policy.mog2_detect_shadows.unwrap_or(false),
-                    )
+                    ))
                 });
                 let lr = self.policy.mog2_learning_rate.unwrap_or(-1.0);
                 mog.apply(&gray, lr)
                     .into_iter()
                     .map(|v| if v == 255 { 255 } else { 0 })
                     .collect::<Vec<u8>>()
+            }
+            "knn" | "knn_fd" => {
+                let full_rgb = match image_to_rgb(&frame.image) {
+                    Ok(r) => r,
+                    Err(_) => {
+                        return Ok(Candidate2DBatch {
+                            main_frame_ref: frame_ref(frame),
+                            capture_time: frame.capture_time.clone(),
+                            processing_status: ProcessingStatus::Failed,
+                            candidates: Vec::new(),
+                            reason_codes: vec!["invalid_main_frame".to_string()],
+                        });
+                    }
+                };
+                let (rgb, rw, rh) = downsample_rgb(
+                    &full_rgb,
+                    frame.image.width_px as usize,
+                    frame.image.height_px as usize,
+                    factor,
+                );
+                let knn = self.knn.get_or_insert_with(|| {
+                    Box::new(KnnModel::new(
+                        rw,
+                        rh,
+                        self.policy.knn_history as usize,
+                        self.policy.knn_dist2_threshold,
+                    ))
+                });
+                let mut mask = knn.apply(&rgb);
+
+                if self.policy.mode == "knn_fd" {
+                    if let Some(prev) = self.prev_frames.last() {
+                        let n = gray.len();
+                        let mut diffs = Vec::with_capacity(n);
+                        let mut sum = 0.0_f64;
+                        let mut sum_sq = 0.0_f64;
+                        for (&c, &p) in gray.iter().zip(prev.iter()) {
+                            let d = c.abs_diff(p);
+                            let df = d as f64;
+                            sum += df;
+                            sum_sq += df * df;
+                            diffs.push(d);
+                        }
+                        if n > 0 {
+                            let inv_n = 1.0 / (n as f64);
+                            let mean = sum * inv_n;
+                            let var = (sum_sq * inv_n - mean * mean).max(0.0);
+                            let std = var.sqrt();
+                            let target_th = (mean + self.policy.fd_float_sigma_k * std).clamp(
+                                self.policy.fd_float_min_threshold,
+                                self.policy.fd_float_max_threshold,
+                            );
+                            let alpha = self.policy.fd_float_ema_alpha;
+                            self.fd_ema_th = (1.0 - alpha) * self.fd_ema_th + alpha * target_th;
+                            for (m, d) in mask.iter_mut().zip(diffs.iter()) {
+                                if (*d as f64) >= self.fd_ema_th {
+                                    *m = 255;
+                                }
+                            }
+                        }
+                    }
+                    self.prev_frames.clear();
+                    self.prev_frames.push(gray);
+                }
+                mask
             }
             "two_frame" => {
                 let m = if let Some(prev) = self.prev_frames.last() {
@@ -1649,5 +1897,132 @@ impl MainDetectionModule {
             reason_codes: batch.reason_codes,
             tracks: tracking.tracks,
         })
+    }
+}
+
+#[cfg(test)]
+mod knn_tests {
+    use super::*;
+
+    fn make_rgb_frame(
+        frame_idx: usize,
+        w: u32,
+        h: u32,
+        target: Option<(usize, usize, usize, [u8; 3])>,
+    ) -> CameraFrame {
+        let mut pixels = vec![40u8; (w as usize) * (h as usize) * 3];
+        if let Some((cx, cy, radius, color)) = target {
+            for y in cy.saturating_sub(radius)..=(cy + radius).min(h as usize - 1) {
+                for x in cx.saturating_sub(radius)..=(cx + radius).min(w as usize - 1) {
+                    let base = (y * (w as usize) + x) * 3;
+                    pixels[base] = color[0];
+                    pixels[base + 1] = color[1];
+                    pixels[base + 2] = color[2];
+                }
+            }
+        }
+        let start_ns = (frame_idx as i64) * 20_000_000;
+        CameraFrame {
+            station_id: "st-1".to_string(),
+            station_session_id: "sess-1".to_string(),
+            camera_role: CameraRole::Main,
+            frame_id: format!("f-{frame_idx}"),
+            camera_config_ref: "cfg-1".to_string(),
+            capture_time: CaptureTime {
+                clock_domain_id: "clk-1".to_string(),
+                exposure_start_ns: start_ns,
+                exposure_end_ns: start_ns + 1_000_000,
+                clock_uncertainty_ns: 100,
+                rolling_shutter_model: String::new(),
+            },
+            image: ImagePlane {
+                width_px: w,
+                height_px: h,
+                pixel_format: LocalPixelFormat::Bgr8,
+                row_stride_bytes: (w as usize) * 3,
+                pixels,
+            },
+        }
+    }
+
+    fn make_knn_policy(mode: &str) -> FrameDifferencePolicy {
+        FrameDifferencePolicy {
+            type_tag: None,
+            algorithm_id: crate::policy::WORKBENCH_DETECTION_ID.to_string(),
+            mode: mode.to_string(),
+            threshold: 5.0,
+            minimum_component_area_px2: 4.0,
+            maximum_component_area_px2: Some(5000.0),
+            downsample_factor: 2,
+            apply_erosion: false,
+            apply_opening: false,
+            apply_closing: false,
+            morphology_kernel_size: 3,
+            apply_occupancy: true,
+            score_increment: 1.0,
+            score_decay: 0.1,
+            mask_threshold: 5.0,
+            occupancy_dilation_size: 5,
+            blob_dilation_size: 0,
+            blob_merge_gap_px: Some(10.0),
+            mog2_history: None,
+            mog2_variance_threshold: None,
+            mog2_detect_shadows: None,
+            mog2_learning_rate: None,
+            vibe_library_path: None,
+            vibe_library_sha256: None,
+            vibe_seed: 42,
+            knn_history: 100,
+            knn_dist2_threshold: 400.0,
+            knn_detect_shadows: false,
+            fd_float_sigma_k: 8.0,
+            fd_float_min_threshold: 10.0,
+            fd_float_max_threshold: 40.0,
+            fd_float_ema_alpha: 0.1,
+        }
+    }
+
+    #[test]
+    fn knn_model_detects_moving_color_target_and_absorbs_background() {
+        let mut model = KnnModel::new(16, 16, 100, 400.0);
+        let bg = vec![[30u8, 40, 50]; 16 * 16];
+        // Warm up on static background.
+        for _ in 0..10 {
+            let mask = model.apply(&bg);
+            assert!(mask.iter().all(|&v| v == 0));
+        }
+        // Inject a target pixel with color distance > 20 (dist2 > 400).
+        let mut fg = bg.clone();
+        fg[8 * 16 + 8] = [80, 90, 100];
+        let mask = model.apply(&fg);
+        assert_eq!(mask[8 * 16 + 8], 255);
+        assert_eq!(mask[0], 0);
+    }
+
+    #[test]
+    fn workbench_knn_and_knn_fd_detect_target() {
+        for mode in ["knn", "knn_fd"] {
+            let mut det = WorkbenchDetector::new(make_knn_policy(mode));
+            // Warm up 5 static frames.
+            for idx in 1..=5 {
+                let batch = det.detect(&make_rgb_frame(idx, 64, 64, None)).unwrap();
+                assert_eq!(batch.processing_status, ProcessingStatus::Processed);
+                assert!(batch.candidates.is_empty());
+            }
+            // Inject a bright target at (32, 32) with radius 4.
+            let batch = det
+                .detect(&make_rgb_frame(
+                    6,
+                    64,
+                    64,
+                    Some((32, 32, 4, [200, 200, 200])),
+                ))
+                .unwrap();
+            assert_eq!(batch.processing_status, ProcessingStatus::Processed);
+            assert_eq!(batch.candidates.len(), 1, "mode={mode}");
+            let [cx, cy] = batch.candidates[0].centroid_px;
+            assert!((cx - 32.0).abs() <= 2.0, "mode={mode} cx={cx}");
+            assert!((cy - 32.0).abs() <= 2.0, "mode={mode} cy={cy}");
+        }
     }
 }
