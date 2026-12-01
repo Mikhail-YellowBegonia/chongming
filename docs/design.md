@@ -141,7 +141,11 @@ Registries store immutable station configs and calibration solutions. Exposure m
 ### Candidates, association, geometry, and tracking
 
 - Coarse voxel search clips forward rays to `VoxelSearchSpec` and counts distinct supporting stations per cell.
-- Cross-station association groups at most one ray per station (or `--postintersection` enumerates subsets with 3 m complete-link deduplication).
+- Cross-station association supports three modes:
+  - Default (`CrossStationAssociationModule`): groups at most one ray per station via exclusive assignment.
+  - `--voxel-cluster` (`VoxelClusterAssociationModule`): evaluates unique cross-station subsets with a closed-form 3x3 linear gate, votes valid coarse intersections into their owning target voxel, and greedily selects disjoint winners with optional `merge_distance_m` post-merge for grid-boundary splits.
+  - `--postintersection` (`ExhaustiveAssociationModule`): enumerates subsets with 3 m complete-link deduplication.
+- Station-count geometry: two stations meet the mathematical triangulation minimum (1 redundant degree of freedom) and remain prone to single-window accidental ghost intersections; practical deployment recommends at least three non-coplanar or wide-baseline stations (3+ redundant degrees of freedom). Temporal-continuity post-processing is planned to further suppress transient ghosts.
 - Generalized least squares fits transverse planes `C_perp = d^2 C_angle + T C_origin T.T` with optional Huber loss; exact zero-covariance directions act as hard constraints.
 - Constant-velocity Kalman tracking (`[E, N, U, vE, vN, vU]`) aligns asynchronous measurements via `[I B]` motion-alignment evidence without double-counting prior velocity, and clamps position variances to at least `25 m^2`.
 

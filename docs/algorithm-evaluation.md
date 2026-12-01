@@ -10,7 +10,9 @@ Reuse `results/hannover_vegetation_test_30s`. Replays do not start Godot or reco
 
 Truth is used only by offline scoring and display. It must not enter the device pipeline, ray generation, or center algorithm. Recording truth includes target projections and field-of-view membership; this experiment does not establish occlusion. Responsibility uses target-center FOV membership, without an occlusion exemption.
 
-Device responsibility requires one main camera's FOV. Center responsibility defaults to at least two distinct main stations. `--minimum-stations 3` changes center scoring responsibility to three stations, independently of actual detections. Missing detections must remain in the recall denominator.
+Device responsibility requires one main camera's FOV. Center responsibility defaults to at least two distinct main stations (theoretical minimum). For multi-camera deployments and ongoing Center benchmarks with three or more stations, three independent stations (`--minimum-stations 3`) is the recommended scoring baseline because two-station pairing has only one redundant degree of freedom and admits transient accidental ghost intersections. Missing detections must remain in the recall denominator.
+
+Scorer precision keeps its unmodified definition over all emitted outputs. When evaluating real-world open-set recordings containing unlabelled moving physical objects (for example, a drone pilot), do not alter the scorer's precision formula; allow unlabelled objects during exploratory runs and separate known unlabelled-object regions only in external analysis or reporting (never by blindly discarding all distant false positives, which would hide algorithm-generated ghosts).
 
 Evaluation uses exact exposure/reference times, including windows with no output. It does not substitute sealed-window midpoints for actual exposures. Center evaluation currently requires one synchronous main exposure time per sealed window.
 
