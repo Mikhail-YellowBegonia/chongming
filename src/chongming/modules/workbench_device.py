@@ -19,6 +19,7 @@ from chongming.modules.detection import (
     _midpoint,
 )
 from chongming.vision.blob import BlobExtractionConfig, BlobExtractionStage
+from chongming.vision.knn import KNNConfig, KNNStage
 from chongming.vision.mog2 import MOG2Config, MOG2Stage
 from chongming.vision.morphology import MorphologicalConfig, MorphologicalFilterStage
 from chongming.vision.motion import FrameDiffConfig, FrameDifferenceStage
@@ -71,12 +72,16 @@ def validate_workbench_detection(policy: d.FrameDifferencePolicy) -> None:
         "five_frame",
         "mog2",
         "vibe",
+        "knn",
+        "knn_fd",
     ):
         raise ValueError("unsupported workbench detector")
     if type(policy.apply_occupancy) is not bool:
         raise ValueError("apply_occupancy must be boolean")
     if policy.mode == "mog2":
         mog2_config(policy)
+    if policy.mode in ("knn", "knn_fd"):
+        knn_config(policy)
     if policy.mode == "vibe":
         vibe_config(policy)
         if type(policy.vibe_seed) is not int or not 0 <= policy.vibe_seed < 2**32:
@@ -123,6 +128,19 @@ def vibe_config(policy: d.FrameDifferencePolicy) -> VibeConfig:
     if policy.vibe_library_path is None or policy.vibe_library_sha256 is None:
         raise ValueError("ViBe requires an explicit shared-library path and SHA-256")
     return VibeConfig(policy.vibe_library_path, policy.vibe_library_sha256)
+
+
+def knn_config(policy: d.FrameDifferencePolicy) -> KNNConfig:
+    return KNNConfig(
+        history=policy.knn_history,
+        dist2_threshold=policy.knn_dist2_threshold,
+        detect_shadows=policy.knn_detect_shadows,
+        fuse_floating_fd=policy.mode == "knn_fd",
+        fd_float_sigma_k=policy.fd_float_sigma_k,
+        fd_float_min_threshold=policy.fd_float_min_threshold,
+        fd_float_max_threshold=policy.fd_float_max_threshold,
+        fd_float_ema_alpha=policy.fd_float_ema_alpha,
+    )
 
 
 def mog2_config(policy: d.FrameDifferencePolicy) -> MOG2Config:
@@ -175,6 +193,8 @@ class WorkbenchMotionModule(ModuleShell):
             if policy.mode == "vibe"
             else MOG2Stage(mog2_config(policy))
             if policy.mode == "mog2"
+            else KNNStage(knn_config(policy))
+            if policy.mode in ("knn", "knn_fd")
             else FrameDifferenceStage(
                 FrameDiffConfig(mode=policy.mode, threshold=policy.threshold)
             ),
