@@ -7,6 +7,7 @@ from chongming.contracts import model as m
 from chongming.contracts.runtime import ModuleNode
 from chongming.modules.fusion import CalibrationWeightingModule, DirectGeometryCandidateModule
 from chongming.modules.fusion_association import CrossStationAssociationModule
+from chongming.modules.fusion_continuity import ContinuityPolicy, TemporalContinuityTrackingModule
 from chongming.modules.fusion_engine import CenterFusionModule
 from chongming.modules.fusion_geometry import (
     CandidateGenerationModule,
@@ -44,7 +45,7 @@ class CenterAssembly:
     )
     weights: CalibrationWeightingModule
     geometry: GeometryRefinementModule
-    tracking: CenterTrackingModule
+    tracking: CenterTrackingModule | TemporalContinuityTrackingModule
     fusion: CenterFusionModule
 
 
@@ -143,6 +144,8 @@ def declare_center(
     voxel_diagnostics: VoxelDiagnostics | None = None,
     postintersection: bool = False,
     voxel_cluster: bool = False,
+    continuity_tracker: bool = False,
+    continuity_policy: ContinuityPolicy | None = None,
 ) -> tuple[CenterAssembly, tuple[ModuleBinding, ...]]:
     """Construct every center stage; never read a scenario or start business work."""
     if postintersection and voxel_cluster:
@@ -198,11 +201,20 @@ def declare_center(
         policy=policy.geometry,
         weights=weights,
     )
-    tracking = CenterTrackingModule(
-        center_session_id=center_session_id,
-        clock_domain_id=policy.windows.capture_clock_domain_id,
-        world_frame_id=policy.admission.world_frame_id,
-        policy=policy.tracking,
+    tracking: CenterTrackingModule | TemporalContinuityTrackingModule = (
+        TemporalContinuityTrackingModule(
+            center_session_id=center_session_id,
+            clock_domain_id=policy.windows.capture_clock_domain_id,
+            world_frame_id=policy.admission.world_frame_id,
+            policy=continuity_policy,
+        )
+        if continuity_tracker
+        else CenterTrackingModule(
+            center_session_id=center_session_id,
+            clock_domain_id=policy.windows.capture_clock_domain_id,
+            world_frame_id=policy.admission.world_frame_id,
+            policy=policy.tracking,
+        )
     )
     fusion = CenterFusionModule(
         center_session_id=center_session_id,

@@ -83,6 +83,91 @@ def read_c3d_centroid_m(path: Path) -> tuple[float, np.ndarray]:
     return frame_rate, centroids_m
 
 
+def _read_c3d_point_labels(buf: bytes) -> list[str]:
+    param_start = (buf[0] - 1) * 512
+    if param_start + 4 >= len(buf):
+        return []
+    off = param_start + 4
+    groups: dict[int, str] = {}
+    while off < len(buf) - 4:
+        name_len = struct.unpack_from("<b", buf, off)[0]
+        gid = struct.unpack_from("<b", buf, off + 1)[0]
+        if name_len == 0 or gid == 0:
+            break
+        nlen = abs(name_len)
+        name = buf[off + 2 : off + 2 + nlen].decode("latin1", errors="replace").strip()
+        next_rel = struct.unpack_from("<H", buf, off + 2 + nlen)[0]
+        if gid < 0:
+            groups[-gid] = name
+        elif groups.get(gid) == "POINT" and name == "LABELS":
+            poff = off + 2 + nlen + 2
+            dtype = struct.unpack_from("<b", buf, poff)[0]
+            ndims = buf[poff + 1]
+            dims = list(buf[poff + 2 : poff + 2 + ndims])
+            doff = poff + 2 + ndims
+            if dtype == -1 and len(dims) == 2:
+                char_len, count = dims
+                return [
+                    buf[doff + i * char_len : doff + (i + 1) * char_len]
+                    .decode("latin1", errors="replace")
+                    .strip()
+                    for i in range(count)
+                ]
+        if next_rel == 0:
+            break
+        off = off + 2 + nlen + next_rel
+    return []
+
+
+def read_c3d_targets_m(path: Path) -> tuple[float, dict[str, np.ndarray]]:
+    """Read a Vicon C3D file and return (frame_rate_hz, {target_id: centroid_m[N, 3]})."""
+    buf = path.read_bytes()
+    if len(buf) < 512:
+        raise ValueError(f"C3D file too short: {path}")
+    n_points = struct.unpack_from("<H", buf, 2)[0]
+    n_analog_per_frame = struct.unpack_from("<H", buf, 4)[0]
+    first_frame = struct.unpack_from("<H", buf, 6)[0]
+    last_frame = struct.unpack_from("<H", buf, 8)[0]
+    scale = struct.unpack_from("<f", buf, 12)[0]
+    data_start_block = struct.unpack_from("<H", buf, 16)[0]
+    frame_rate = float(struct.unpack_from("<f", buf, 20)[0])
+    if n_points <= 0 or last_frame < first_frame or frame_rate <= 0.0:
+        raise ValueError(f"Invalid C3D header in {path}")
+
+    offset = (data_start_block - 1) * 512
+    n_frames = last_frame - first_frame + 1
+    pts = np.full((n_frames, n_points, 3), np.nan, dtype=np.float64)
+    is_float = scale < 0.0
+    for f in range(n_frames):
+        for p in range(n_points):
+            if is_float:
+                x, y, z, resid = struct.unpack_from("<4f", buf, offset)
+                offset += 16
+                if resid >= 0.0:
+                    pts[f, p] = (x, y, z)
+            else:
+                x, y, z, resid = struct.unpack_from("<4h", buf, offset)
+                offset += 8
+                if resid >= 0:
+                    pts[f, p] = (x * scale, y * scale, z * scale)
+        offset += n_analog_per_frame * (4 if is_float else 2)
+
+    labels = _read_c3d_point_labels(buf)
+    subj_map: dict[str, list[int]] = {}
+    if len(labels) >= n_points and any(":" in lb for lb in labels[:n_points]):
+        for idx, lb in enumerate(labels[:n_points]):
+            subj = lb.split(":", 1)[0].strip() or "drone-1"
+            subj_map.setdefault(subj, []).append(idx)
+    if len(subj_map) <= 1:
+        with np.errstate(invalid="ignore"):
+            return frame_rate, {"drone-1": np.nanmean(pts, axis=1) / 1000.0}
+    targets: dict[str, np.ndarray] = {}
+    for target_idx, (_, idxs) in enumerate(subj_map.items(), start=1):
+        with np.errstate(invalid="ignore"):
+            targets[f"drone-{target_idx}"] = np.nanmean(pts[:, idxs, :], axis=1) / 1000.0
+    return frame_rate, targets
+
+
 def load_dpjait_calibration(path: Path) -> list[dict[str, Any]]:
     """Parse DPJAIT cameras_calibration.csv (semicolon-delimited, mm / Rodrigues rad)."""
     cams: list[dict[str, Any]] = []
@@ -289,8 +374,13 @@ def import_dpjait_sequence(
     seq_name = seq_dir.name
     calib_path = seq_dir / "cameras_calibration.csv"
     c3d_path = seq_dir / f"{seq_name}.c3d"
+    if not c3d_path.is_file():
+        c3d_candidates = sorted(seq_dir.glob("*.c3d"))
+        if len(c3d_candidates) != 1:
+            raise FileNotFoundError(f"Expected 1 C3D file in {seq_dir}, found {c3d_candidates}")
+        c3d_path = c3d_candidates[0]
     cams = load_dpjait_calibration(calib_path)
-    vicon_hz, centroids_m = read_c3d_centroid_m(c3d_path)
+    vicon_hz, targets_centroids_m = read_c3d_targets_m(c3d_path)
 
     world_frame = "dpjait-vicon-world"
     clock_domain = "dpjait-vicon-25hz-clock"
@@ -340,13 +430,15 @@ def import_dpjait_sequence(
     n_out = end_idx - start_idx + 1
     end_ns = (n_out - 1) * dt_ns
 
+    c3d_sha256 = sha256_file(c3d_path)
     targets_meta = {
-        "drone-1": {
+        target_id: {
             "target_class": "quadcopter",
             "label_type": "vicon_c3d_marker_centroid_3d",
             "source_c3d": c3d_path.name,
-            "source_c3d_sha256": sha256_file(c3d_path),
+            "source_c3d_sha256": c3d_sha256,
         }
+        for target_id in targets_centroids_m
     }
 
     with TemporaryDirectory(prefix="chongming-dpjait-import-") as tmp_dir:
@@ -426,66 +518,69 @@ def import_dpjait_sequence(
                         )
                     )
 
-            # Write synchronized 25 Hz TruthFrames with Vicon 3D target + 4-camera 2D projections
+            # Write synchronized 25 Hz TruthFrames with Vicon 3D targets + camera 2D projections
             for local_idx, src_idx in enumerate(range(start_idx, end_idx + 1)):
                 time_ns = local_idx * dt_ns
                 cf = src_idx * vicon_step
                 targets: list[truth_pb2.TargetTruth] = []
                 projections: list[truth_pb2.StationTargetProjection] = []
-                if cf < len(centroids_m) and np.isfinite(centroids_m[cf]).all():
-                    pos = centroids_m[cf]
-                    if (
-                        cf + vicon_step < len(centroids_m)
-                        and np.isfinite(centroids_m[cf + vicon_step]).all()
-                    ):
-                        vel = (centroids_m[cf + vicon_step] - pos) * fps_ref
-                    elif cf - vicon_step >= 0 and np.isfinite(centroids_m[cf - vicon_step]).all():
-                        vel = (pos - centroids_m[cf - vicon_step]) * fps_ref
-                    else:
-                        vel = np.zeros(3, dtype=np.float64)
-                    targets.append(
-                        truth_pb2.TargetTruth(
-                            target_id="drone-1",
-                            target_class="quadcopter",
-                            position_enu_m=common_pb2.Vec3(
-                                x=float(pos[0]), y=float(pos[1]), z=float(pos[2])
-                            ),
-                            velocity_enu_mps=common_pb2.Vec3(
-                                x=float(vel[0]), y=float(vel[1]), z=float(vel[2])
-                            ),
-                            bounding_radius_m=0.25,
-                            body_aabb_diagonal_m=0.5,
-                        )
-                    )
-                    pos_mm = (pos * 1000.0).reshape(1, 1, 3)
-                    for item in cam_inputs:
-                        cam = item["cam"]
-                        sid = item["station_id"]
-                        k_mat = np.asarray(cam["matrix_values"], dtype=np.float64).reshape(3, 3)
-                        dist = np.asarray(cam["dist_coeff"], dtype=np.float64)
-                        proj, _ = cv2.projectPoints(
-                            pos_mm, cam["rvec"], cam["tvec_mm"], k_mat, dist
-                        )
-                        px, py = float(proj[0, 0, 0]), float(proj[0, 0, 1])
-                        in_fov = 0.0 <= px < item["width_px"] and 0.0 <= py < item["height_px"]
-                        cam_pos = np.asarray(cam["pos_m"], dtype=np.float64)
-                        rng = float(np.linalg.norm(pos - cam_pos))
-                        projections.append(
-                            truth_pb2.StationTargetProjection(
-                                station_id=sid,
-                                target_id="drone-1",
-                                occlusion_status=(
-                                    truth_pb2.OCCLUSION_STATUS_VISIBLE
-                                    if in_fov
-                                    else truth_pb2.OCCLUSION_STATUS_OUT_OF_FOV
+                for target_id, centroids_m in targets_centroids_m.items():
+                    if cf < len(centroids_m) and np.isfinite(centroids_m[cf]).all():
+                        pos = centroids_m[cf]
+                        if (
+                            cf + vicon_step < len(centroids_m)
+                            and np.isfinite(centroids_m[cf + vicon_step]).all()
+                        ):
+                            vel = (centroids_m[cf + vicon_step] - pos) * fps_ref
+                        elif (
+                            cf - vicon_step >= 0 and np.isfinite(centroids_m[cf - vicon_step]).all()
+                        ):
+                            vel = (pos - centroids_m[cf - vicon_step]) * fps_ref
+                        else:
+                            vel = np.zeros(3, dtype=np.float64)
+                        targets.append(
+                            truth_pb2.TargetTruth(
+                                target_id=target_id,
+                                target_class="quadcopter",
+                                position_enu_m=common_pb2.Vec3(
+                                    x=float(pos[0]), y=float(pos[1]), z=float(pos[2])
                                 ),
-                                projected_centroid_px=common_pb2.Vec2(x=px, y=py)
-                                if in_fov
-                                else None,
-                                range_m=rng,
-                                frame_id=frame_ids_by_local[local_idx][sid],
+                                velocity_enu_mps=common_pb2.Vec3(
+                                    x=float(vel[0]), y=float(vel[1]), z=float(vel[2])
+                                ),
+                                bounding_radius_m=0.25,
+                                body_aabb_diagonal_m=0.5,
                             )
                         )
+                        pos_mm = (pos * 1000.0).reshape(1, 1, 3)
+                        for item in cam_inputs:
+                            cam = item["cam"]
+                            sid = item["station_id"]
+                            k_mat = np.asarray(cam["matrix_values"], dtype=np.float64).reshape(3, 3)
+                            dist = np.asarray(cam["dist_coeff"], dtype=np.float64)
+                            proj, _ = cv2.projectPoints(
+                                pos_mm, cam["rvec"], cam["tvec_mm"], k_mat, dist
+                            )
+                            px, py = float(proj[0, 0, 0]), float(proj[0, 0, 1])
+                            in_fov = 0.0 <= px < item["width_px"] and 0.0 <= py < item["height_px"]
+                            cam_pos = np.asarray(cam["pos_m"], dtype=np.float64)
+                            rng = float(np.linalg.norm(pos - cam_pos))
+                            projections.append(
+                                truth_pb2.StationTargetProjection(
+                                    station_id=sid,
+                                    target_id=target_id,
+                                    occlusion_status=(
+                                        truth_pb2.OCCLUSION_STATUS_VISIBLE
+                                        if in_fov
+                                        else truth_pb2.OCCLUSION_STATUS_OUT_OF_FOV
+                                    ),
+                                    projected_centroid_px=common_pb2.Vec2(x=px, y=py)
+                                    if in_fov
+                                    else None,
+                                    range_m=rng,
+                                    frame_id=frame_ids_by_local[local_idx][sid],
+                                )
+                            )
                 writer.add_truth_frame(
                     truth_pb2.TruthFrame(
                         world_frame_id=world_frame,

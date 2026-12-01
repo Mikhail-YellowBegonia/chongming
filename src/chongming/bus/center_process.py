@@ -64,6 +64,7 @@ class CenterProcess:
         station_ids: Sequence[str] = (),
         postintersection: bool = False,
         voxel_cluster: bool = False,
+        continuity_tracker: bool = False,
         voxel_diagnostics_enabled: bool = False,
         started_at_ns: int = 0,
         wall_clock_ns: Callable[[], int] = time.time_ns,
@@ -100,6 +101,7 @@ class CenterProcess:
         self._algorithm = ReferenceFusionAlgorithm(
             postintersection=postintersection,
             voxel_cluster=voxel_cluster,
+            continuity_tracker=continuity_tracker,
         )
         self._algorithm.voxel_diagnostics.enabled = voxel_diagnostics_enabled
         self._started = False
@@ -409,6 +411,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     parser.add_argument("--postintersection", action="store_true")
     parser.add_argument("--voxel-cluster", action="store_true")
+    parser.add_argument("--continuity-tracker", action="store_true")
     parser.add_argument("--voxel-diagnostics", action="store_true")
     parser.add_argument("--timeout-s", type=float, default=30.0)
     args = parser.parse_args(argv)
@@ -429,6 +432,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             station_ids=args.station_ids,
             postintersection=args.postintersection,
             voxel_cluster=args.voxel_cluster,
+            continuity_tracker=args.continuity_tracker,
             voxel_diagnostics_enabled=args.voxel_diagnostics,
         )
         process.run()

@@ -18,6 +18,7 @@ from .fusion import (
     DirectGeometryCandidateModule,
 )
 from .fusion_association import CrossStationAssociationModule
+from .fusion_continuity import ContinuityPolicy, TemporalContinuityTrackingModule
 from .fusion_engine import CenterFusionModule
 from .fusion_geometry import (
     CandidateGenerationModule,
@@ -46,6 +47,7 @@ __all__ = [
     "CandidateGenerationModule",
     "CenterFusionModule",
     "CenterTrackingModule",
+    "ContinuityPolicy",
     "CrossStationAssociationModule",
     "DeviceModule",
     "DirectGeometryCandidateModule",
@@ -59,6 +61,7 @@ __all__ = [
     "RayGenerationModule",
     "ReferenceRecognitionModule",
     "StationRegistryModule",
+    "TemporalContinuityTrackingModule",
     "Tracking2DModule",
     "VoxelCandidateModule",
     "VoxelClusterAssociationModule",
