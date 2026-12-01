@@ -7,6 +7,7 @@ import unittest
 import numpy as np
 
 from scripts.benchmark_suite import (
+    SPATIAL_TRACKER_REGISTRY,
     _triangulate_rays_linear,
     d_eff_bin,
     match_one_to_one,
@@ -69,6 +70,16 @@ class BenchmarkSuiteTests(unittest.TestCase):
         pt, max_res = _triangulate_rays_linear(rays)
         self.assertLess(float(np.linalg.norm(pt - target)), 1e-9)
         self.assertLess(max_res, 1e-9)
+
+    def test_spatial_tracker_registry(self) -> None:
+        self.assertEqual(
+            set(SPATIAL_TRACKER_REGISTRY),
+            {
+                "epipolar-hungarian-ba-kalman",
+                "triangulate-jpda-3d",
+                "ransac-ray-voting",
+            },
+        )
 
 
 if __name__ == "__main__":
