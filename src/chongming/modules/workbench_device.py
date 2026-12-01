@@ -90,6 +90,12 @@ def validate_workbench_detection(policy: d.FrameDifferencePolicy) -> None:
     ):
         if type(size) is not int or size < 0:
             raise ValueError("kernel sizes must be nonnegative integers")
+    if policy.blob_merge_gap_px is not None and (
+        isinstance(policy.blob_merge_gap_px, bool)
+        or not math.isfinite(policy.blob_merge_gap_px)
+        or policy.blob_merge_gap_px < 0
+    ):
+        raise ValueError("blob_merge_gap_px must be finite and nonnegative")
     if policy.morphology_kernel_size < 1 or policy.morphology_kernel_size % 2 == 0:
         raise ValueError("morphology kernel must be positive and odd")
     if any(
@@ -196,6 +202,7 @@ class WorkbenchMotionModule(ModuleShell):
                     max_area_px2=policy.maximum_component_area_px2,
                     apply_dilation=policy.blob_dilation_size > 0,
                     dilation_kernel_size=policy.blob_dilation_size,
+                    merge_gap_px=policy.blob_merge_gap_px,
                 )
             ),
         ]

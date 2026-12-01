@@ -133,6 +133,8 @@ pub struct FrameDifferencePolicy {
     pub minimum_component_area_px2: f64,
     pub maximum_component_area_px2: Option<f64>,
     pub blob_dilation_size: i64,
+    #[serde(default)]
+    pub blob_merge_gap_px: Option<f64>,
     #[serde(default = "default_true")]
     pub apply_occupancy: bool,
     #[serde(default)]
@@ -354,6 +356,13 @@ pub fn validate_device_policy(policy: &DevicePolicy) -> Result<(), PolicyError> 
                 if !is_pos(max_area) || max_area < det.minimum_component_area_px2 {
                     return Err(PolicyError::Invalid(
                         "invalid maximum component area".to_string(),
+                    ));
+                }
+            }
+            if let Some(merge_gap) = det.blob_merge_gap_px {
+                if !merge_gap.is_finite() || merge_gap < 0.0 {
+                    return Err(PolicyError::Invalid(
+                        "blob_merge_gap_px must be finite and non-negative".to_string(),
                     ));
                 }
             }

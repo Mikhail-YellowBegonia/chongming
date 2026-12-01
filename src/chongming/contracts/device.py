@@ -65,6 +65,7 @@ class FrameDifferencePolicy:
     minimum_component_area_px2: float
     maximum_component_area_px2: float | None
     blob_dilation_size: int
+    blob_merge_gap_px: float | None = None
     apply_occupancy: bool = True
     mog2_history: int | None = None
     mog2_variance_threshold: float | None = None
