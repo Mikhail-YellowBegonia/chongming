@@ -1,9 +1,8 @@
 //! FrameSource abstraction and virtual V-Switch video packet decoder.
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::ffi::{c_char, c_int, c_void, CStr};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
@@ -132,42 +131,100 @@ pub fn split_annex_b_nals(payload: &[u8]) -> Vec<&[u8]> {
     nals
 }
 
-/// GOP-aware Annex-B H.264 decoder yielding RGB8 frames via `ffmpeg`.
+extern "C" {
+    fn cm_h264_new(
+        width: c_int,
+        height: c_int,
+        err_buf: *mut c_char,
+        err_cap: usize,
+    ) -> *mut c_void;
+    fn cm_h264_decode_rgb24(
+        handle: *mut c_void,
+        data: *const u8,
+        len: usize,
+        out_rgb: *mut u8,
+        out_cap: usize,
+        err_buf: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn cm_h264_free(handle: *mut c_void);
+}
+
+fn c_err_string(buf: &[c_char]) -> String {
+    // SAFETY: `cm_h264_*` always NUL-terminates `err_buf` via `snprintf` when writing an error,
+    // and the caller zero-initializes `buf`.
+    unsafe { CStr::from_ptr(buf.as_ptr()) }
+        .to_string_lossy()
+        .trim()
+        .to_string()
+}
+
+/// Zero-lag in-process Annex-B H.264 decoder backed by `libavcodec` + `libswscale`.
 pub struct H264StreamDecoder {
     width_px: u32,
     height_px: u32,
     frame_bytes: usize,
-    ffmpeg_bin: PathBuf,
     sps: Option<Vec<u8>>,
     pps: Option<Vec<u8>>,
-    gop_buf: Vec<u8>,
-    gop_frame_count: usize,
+    initialized: bool,
+    handle: *mut c_void,
+}
+
+// SAFETY: `CmH264Decoder` holds thread-local `AVCodecContext` (`thread_count = 1`) and
+// `SwsContext` exclusively owned by this struct, accessed only via `&mut self`.
+unsafe impl Send for H264StreamDecoder {}
+
+impl Drop for H264StreamDecoder {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: `self.handle` was allocated by `cm_h264_new` and is freed once here.
+            unsafe { cm_h264_free(self.handle) };
+            self.handle = std::ptr::null_mut();
+        }
+    }
 }
 
 impl H264StreamDecoder {
     pub fn new(
         width_px: u32,
         height_px: u32,
-        ffmpeg_bin: Option<&str>,
+        _ffmpeg_bin: Option<&str>,
     ) -> Result<Self, FrameSourceError> {
         if width_px == 0 || height_px == 0 {
             return Err(FrameSourceError::InvalidPacket(
                 "H.264 stream dimensions must be positive".to_string(),
             ));
         }
+        let width_i32 = c_int::try_from(width_px).map_err(|_| {
+            FrameSourceError::InvalidPacket(format!("H.264 width {width_px} exceeds i32"))
+        })?;
+        let height_i32 = c_int::try_from(height_px).map_err(|_| {
+            FrameSourceError::InvalidPacket(format!("H.264 height {height_px} exceeds i32"))
+        })?;
         let frame_bytes = (width_px as usize)
             .checked_mul(height_px as usize)
             .and_then(|n| n.checked_mul(3))
             .ok_or_else(|| FrameSourceError::InvalidPacket("image byte count overflow".into()))?;
+
+        let mut err_buf = [0 as c_char; 256];
+        // SAFETY: `err_buf` is valid for writes of `err_buf.len()` bytes.
+        let handle =
+            unsafe { cm_h264_new(width_i32, height_i32, err_buf.as_mut_ptr(), err_buf.len()) };
+        if handle.is_null() {
+            return Err(FrameSourceError::DecodeFailed(format!(
+                "libavcodec H.264 init failed: {}",
+                c_err_string(&err_buf)
+            )));
+        }
+
         Ok(Self {
             width_px,
             height_px,
             frame_bytes,
-            ffmpeg_bin: resolve_ffmpeg_bin(ffmpeg_bin),
             sps: None,
             pps: None,
-            gop_buf: Vec::new(),
-            gop_frame_count: 0,
+            initialized: false,
+            handle,
         })
     }
 
@@ -229,81 +286,38 @@ impl H264StreamDecoder {
             )
         })?;
 
-        if saw_idr || is_keyframe || self.gop_buf.is_empty() {
-            self.gop_buf.clear();
-            self.gop_buf.extend_from_slice(sps);
-            self.gop_buf.extend_from_slice(pps);
-            self.gop_frame_count = 0;
-        } else if saw_param_update {
-            self.gop_buf.extend_from_slice(sps);
-            self.gop_buf.extend_from_slice(pps);
+        let mut au = Vec::new();
+        if !self.initialized || saw_idr || is_keyframe || saw_param_update {
+            au.extend_from_slice(sps);
+            au.extend_from_slice(pps);
         }
         for nal in picture_nals {
-            self.gop_buf.extend_from_slice(&nal);
+            au.extend_from_slice(&nal);
         }
 
-        let target_index = self.gop_frame_count;
-        self.gop_frame_count += 1;
-
-        let mut cmd = Command::new(&self.ffmpeg_bin);
-        cmd.args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-analyzeduration",
-            "0",
-            "-framerate",
-            "30",
-            "-f",
-            "h264",
-            "-i",
-            "pipe:0",
-        ]);
-        if target_index > 0 {
-            cmd.args([
-                "-vf",
-                &format!("select=eq(n\\,{target_index})"),
-                "-fps_mode",
-                "passthrough",
-            ]);
-        }
-        cmd.args([
-            "-frames:v",
-            "1",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "pipe:1",
-        ]);
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().map_err(|err| {
-            FrameSourceError::DecodeFailed(format!(
-                "failed to spawn ffmpeg ({}): {err}",
-                self.ffmpeg_bin.display()
-            ))
-        })?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(&self.gop_buf)?;
-        }
-        let output = child.wait_with_output()?;
-        if !output.status.success() {
-            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let mut out_rgb = vec![0u8; self.frame_bytes];
+        let mut err_buf = [0 as c_char; 256];
+        // SAFETY: `self.handle` is a valid non-null handle from `cm_h264_new`, and `au`,
+        // `out_rgb`, `err_buf` point to valid buffers of their respective lengths.
+        let rc = unsafe {
+            cm_h264_decode_rgb24(
+                self.handle,
+                au.as_ptr(),
+                au.len(),
+                out_rgb.as_mut_ptr(),
+                out_rgb.len(),
+                err_buf.as_mut_ptr(),
+                err_buf.len(),
+            )
+        };
+        if rc != 0 {
             return Err(FrameSourceError::DecodeFailed(format!(
-                "FFmpeg H.264 decode failed: {detail}"
+                "libavcodec H.264 decode failed: {}",
+                c_err_string(&err_buf)
             )));
         }
-        if output.stdout.len() != self.frame_bytes {
-            return Err(FrameSourceError::DecodeFailed(format!(
-                "FFmpeg decoded {} bytes, expected {}",
-                output.stdout.len(),
-                self.frame_bytes
-            )));
-        }
-        Ok(output.stdout)
+        self.initialized = true;
+        Ok(out_rgb)
     }
 }
 
@@ -559,5 +573,135 @@ impl BusWriter {
     pub async fn shutdown(&mut self) {
         use tokio::io::AsyncWriteExt;
         let _ = self.writer.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    fn synthetic_h264_aus(
+        width: u32,
+        height: u32,
+        frame_count: usize,
+        gop: usize,
+        profile: &str,
+    ) -> (Vec<Vec<u8>>, Vec<u8>) {
+        let ffmpeg = resolve_ffmpeg_bin(None);
+        let h264_out = Command::new(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("testsrc2=size={width}x{height}:rate=25"),
+                "-frames:v",
+                &frame_count.to_string(),
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                profile,
+                "-g",
+                &gop.to_string(),
+                "-bf",
+                "0",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "h264",
+                "pipe:1",
+            ])
+            .output()
+            .expect("ffmpeg must encode synthetic h264");
+        assert!(
+            h264_out.status.success(),
+            "ffmpeg encode failed: {}",
+            String::from_utf8_lossy(&h264_out.stderr)
+        );
+        let h264 = h264_out.stdout;
+
+        let mut ref_cmd = Command::new(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "h264",
+                "-i",
+                "pipe:0",
+                "-fps_mode",
+                "passthrough",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("ffmpeg ref decode spawn");
+        ref_cmd.stdin.take().unwrap().write_all(&h264).unwrap();
+        let ref_out = ref_cmd.wait_with_output().unwrap();
+        assert!(ref_out.status.success());
+
+        let mut aus = Vec::new();
+        let mut cur = Vec::new();
+        for nal in split_annex_b_nals(&h264) {
+            if nal.is_empty() {
+                continue;
+            }
+            let nt = nal[0] & 0x1F;
+            if nt == 9 {
+                continue;
+            }
+            cur.extend_from_slice(&[0, 0, 0, 1]);
+            cur.extend_from_slice(nal);
+            if nt == 1 || nt == 5 {
+                aus.push(std::mem::take(&mut cur));
+            }
+        }
+        assert_eq!(aus.len(), frame_count);
+        (aus, ref_out.stdout)
+    }
+
+    #[test]
+    fn libavcodec_h264_decodes_multi_gop_zero_lag_bit_exact() {
+        let (width, height, count) = (64u32, 64u32, 10usize);
+        let frame_bytes = (width as usize) * (height as usize) * 3;
+        for profile in ["baseline", "high"] {
+            let (aus, ref_rgb) = synthetic_h264_aus(width, height, count, 4, profile);
+            assert_eq!(ref_rgb.len(), count * frame_bytes);
+
+            let mut dec = H264StreamDecoder::new(width, height, None).unwrap();
+            for (i, au) in aus.iter().enumerate() {
+                let pixels = dec.decode(au, i % 4 == 0).unwrap();
+                let expected = &ref_rgb[i * frame_bytes..(i + 1) * frame_bytes];
+                assert_eq!(pixels.as_slice(), expected, "profile={profile} frame={i}");
+            }
+        }
+    }
+
+    #[test]
+    fn libavcodec_h264_decodes_single_frame_immediately() {
+        let (width, height) = (64u32, 64u32);
+        let (aus, ref_rgb) = synthetic_h264_aus(width, height, 1, 1, "baseline");
+
+        let mut dec = H264StreamDecoder::new(width, height, None).unwrap();
+        let pixels = dec.decode(&aus[0], true).unwrap();
+        assert_eq!(pixels, ref_rgb);
+    }
+
+    #[test]
+    fn libavcodec_h264_rejects_missing_sps_pps() {
+        let mut dec = H264StreamDecoder::new(64, 64, None).unwrap();
+        let fake_slice = [0u8, 0, 0, 1, 0x41, 0x9A];
+        let err = dec.decode(&fake_slice, false).unwrap_err();
+        assert!(matches!(err, FrameSourceError::DecodeFailed(_)));
     }
 }

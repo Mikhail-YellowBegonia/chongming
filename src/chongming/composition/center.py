@@ -7,6 +7,7 @@ from chongming.contracts import model as m
 from chongming.contracts.runtime import ModuleNode
 from chongming.modules.fusion import CalibrationWeightingModule, DirectGeometryCandidateModule
 from chongming.modules.fusion_association import CrossStationAssociationModule
+from chongming.modules.fusion_continuity import ContinuityPolicy, TemporalContinuityTrackingModule
 from chongming.modules.fusion_engine import CenterFusionModule
 from chongming.modules.fusion_geometry import (
     CandidateGenerationModule,
@@ -23,6 +24,7 @@ from chongming.modules.fusion_ingress import (
 )
 from chongming.modules.fusion_postintersection import ExhaustiveAssociationModule
 from chongming.modules.fusion_tracking import CenterTrackingModule
+from chongming.modules.fusion_voxel_cluster import VoxelClusterAssociationModule
 from chongming.ports.lifecycle import ModuleBinding, ModuleLifecycle
 from chongming.voxel_diagnostics import VoxelDiagnostics
 
@@ -38,10 +40,12 @@ class CenterAssembly:
     voxels: VoxelCandidateModule
     direct_candidates: DirectGeometryCandidateModule
     candidates: CandidateGenerationModule
-    association: CrossStationAssociationModule | ExhaustiveAssociationModule
+    association: (
+        CrossStationAssociationModule | ExhaustiveAssociationModule | VoxelClusterAssociationModule
+    )
     weights: CalibrationWeightingModule
     geometry: GeometryRefinementModule
-    tracking: CenterTrackingModule
+    tracking: CenterTrackingModule | TemporalContinuityTrackingModule
     fusion: CenterFusionModule
 
 
@@ -95,8 +99,8 @@ def reference_policy(
         association=f.AssociationPolicy(
             minimum_independent_stations=2,
             temporal_gate_ns=window_width_ns,
-            spatial_gate_m=10,
-            ambiguity_score_margin=0.1,
+            spatial_gate_m=1.0,
+            ambiguity_score_margin=0.0,
             prediction_spatial_gate_m=2,
             maximum_hypotheses=4096,
             maximum_search_nodes=20000,
@@ -139,8 +143,15 @@ def declare_center(
     clock_mapping: f.EventClockMappingSpec,
     voxel_diagnostics: VoxelDiagnostics | None = None,
     postintersection: bool = False,
+    voxel_cluster: bool = False,
+    continuity_tracker: bool = False,
+    continuity_policy: ContinuityPolicy | None = None,
 ) -> tuple[CenterAssembly, tuple[ModuleBinding, ...]]:
     """Construct every center stage; never read a scenario or start business work."""
+    if postintersection and voxel_cluster:
+        raise ValueError(
+            "postintersection and voxel_cluster association modes are mutually exclusive"
+        )
     if (
         policy.admission.world_frame_id != policy.candidates.search.world_frame_id
         or policy.admission.capture_clock_domain_id != policy.windows.capture_clock_domain_id
@@ -171,9 +182,15 @@ def declare_center(
     )
     direct = DirectGeometryCandidateModule(search=policy.candidates.search)
     candidates = CandidateGenerationModule(policy=policy.candidates, voxel=voxels, direct=direct)
-    association = (
+    association: (
+        CrossStationAssociationModule | ExhaustiveAssociationModule | VoxelClusterAssociationModule
+    ) = (
         ExhaustiveAssociationModule(minimum_stations=policy.geometry.minimum_independent_stations)
         if postintersection
+        else VoxelClusterAssociationModule(
+            policy=policy.association, motion_policy=policy.geometry, weights=weights
+        )
+        if voxel_cluster
         else CrossStationAssociationModule(
             policy=policy.association, motion_policy=policy.geometry, weights=weights
         )
@@ -184,11 +201,20 @@ def declare_center(
         policy=policy.geometry,
         weights=weights,
     )
-    tracking = CenterTrackingModule(
-        center_session_id=center_session_id,
-        clock_domain_id=policy.windows.capture_clock_domain_id,
-        world_frame_id=policy.admission.world_frame_id,
-        policy=policy.tracking,
+    tracking: CenterTrackingModule | TemporalContinuityTrackingModule = (
+        TemporalContinuityTrackingModule(
+            center_session_id=center_session_id,
+            clock_domain_id=policy.windows.capture_clock_domain_id,
+            world_frame_id=policy.admission.world_frame_id,
+            policy=continuity_policy,
+        )
+        if continuity_tracker
+        else CenterTrackingModule(
+            center_session_id=center_session_id,
+            clock_domain_id=policy.windows.capture_clock_domain_id,
+            world_frame_id=policy.admission.world_frame_id,
+            policy=policy.tracking,
+        )
     )
     fusion = CenterFusionModule(
         center_session_id=center_session_id,

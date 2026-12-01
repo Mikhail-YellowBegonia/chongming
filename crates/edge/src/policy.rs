@@ -15,6 +15,7 @@ pub const WORKBENCH_DETECTION_ID: &str = "frame-difference-occupancy-v1";
 pub const WORKBENCH_MOG2_ID: &str = "mog2-workbench-v1";
 pub const WORKBENCH_TRACKING_ID: &str = "workbench-kalman-v1";
 pub const OPENCV_CALIBRATION_ESTIMATOR_ID: &str = "opencv-checkerboard-v1";
+pub const STATIC_CALIBRATION_ESTIMATOR_ID: &str = "static-baseline-v1";
 pub const RAY_UNCERTAINTY_MODEL_ID: &str = "tangent_gaussian_v1";
 
 #[derive(Debug, Error)]
@@ -132,6 +133,8 @@ pub struct FrameDifferencePolicy {
     pub minimum_component_area_px2: f64,
     pub maximum_component_area_px2: Option<f64>,
     pub blob_dilation_size: i64,
+    #[serde(default)]
+    pub blob_merge_gap_px: Option<f64>,
     #[serde(default = "default_true")]
     pub apply_occupancy: bool,
     #[serde(default)]
@@ -356,6 +359,13 @@ pub fn validate_device_policy(policy: &DevicePolicy) -> Result<(), PolicyError> 
                     ));
                 }
             }
+            if let Some(merge_gap) = det.blob_merge_gap_px {
+                if !merge_gap.is_finite() || merge_gap < 0.0 {
+                    return Err(PolicyError::Invalid(
+                        "blob_merge_gap_px must be finite and non-negative".to_string(),
+                    ));
+                }
+            }
             if det.mode == "mog2" {
                 let (Some(history), Some(var_thresh), Some(lr), Some(_shadows)) = (
                     det.mog2_history,
@@ -419,7 +429,8 @@ pub fn validate_device_policy(policy: &DevicePolicy) -> Result<(), PolicyError> 
 
     let cal = &policy.calibration;
     check_type_tag(cal.type_tag.as_deref(), "CalibrationPolicy")?;
-    if cal.estimator_id != OPENCV_CALIBRATION_ESTIMATOR_ID
+    if (cal.estimator_id != OPENCV_CALIBRATION_ESTIMATOR_ID
+        && cal.estimator_id != STATIC_CALIBRATION_ESTIMATOR_ID)
         || cal.update_period_ns < 0
         || cal.stale_after_ns < 0
         || cal.recovery_success_count <= 0

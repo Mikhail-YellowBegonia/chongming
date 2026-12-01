@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::detection::{capture_midpoint_ns, frame_ref, image_to_gray};
 use crate::frame_source::CameraFrame;
 use crate::math::{
-    add3, cross3, mat3_from_slice, mat3_mul, mat3_transpose, mat3_vec, norm3,
+    add3, cross3, is_proper_rotation, mat3_from_slice, mat3_mul, mat3_transpose, mat3_vec, norm3,
     normalize_intrinsic_matrix, project_point, rodrigues_vec_to_mat, rotation_angle, scale3,
     solve_least_squares_3, sub3, DistortionCoeffs, Mat3, Vec3,
 };
-use crate::policy::CalibrationPolicy;
+use crate::policy::{CalibrationPolicy, STATIC_CALIBRATION_ESTIMATOR_ID};
 use crate::proto::{
     CalibrationHealth, CalibrationQuality, CalibrationSolution, CalibrationSolutionRef,
     CalibrationState, CalibrationStateEvent, CalibrationUsage, CameraModel, CameraRole,
@@ -1167,6 +1167,32 @@ impl CalibrationHistoryStore {
     }
 }
 
+pub fn validate_static_baseline_config(
+    config: &StationConfig,
+) -> Result<(ProtoVec3, Mat3), String> {
+    let pos = config
+        .main_camera_position_enu_m
+        .ok_or_else(|| "static-baseline-v1 requires main_camera_position_enu_m".to_string())?;
+    if !pos.x.is_finite() || !pos.y.is_finite() || !pos.z.is_finite() {
+        return Err("static-baseline-v1 requires finite main_camera_position_enu_m".to_string());
+    }
+    let rot_pb = config
+        .baseline_orientation_enu_from_main
+        .as_ref()
+        .ok_or_else(|| {
+            "static-baseline-v1 requires baseline_orientation_enu_from_main".to_string()
+        })?;
+    let rot = mat3_from_slice(&rot_pb.values, "baseline_orientation_enu_from_main")
+        .map_err(|e| e.to_string())?;
+    if !is_proper_rotation(&rot, EPS) {
+        return Err(
+            "static-baseline-v1 requires proper rotation in baseline_orientation_enu_from_main"
+                .to_string(),
+        );
+    }
+    Ok((pos, rot))
+}
+
 pub struct CalibrationUpdate {
     pub state_event: CalibrationStateEvent,
     pub diagnostics: Vec<DiagnosticEvent>,
@@ -1215,6 +1241,69 @@ impl AuxiliaryCalibrationPipeline {
         }
     }
 
+    fn seed_static_baseline(
+        &mut self,
+        now: &ProcessingTime,
+        config: &StationConfig,
+        next_seq: &mut impl FnMut(EventType, &str) -> EventEnvelope,
+    ) -> Option<CalibrationUpdate> {
+        let (main_pos, rot) = validate_static_baseline_config(config).ok()?;
+        self.solution_sequence += 1;
+        let sol_ref = CalibrationSolutionRef {
+            station_id: self.history.station_id.clone(),
+            station_session_id: self.history.station_session_id.clone(),
+            solution_id: format!("static-baseline-{}", self.solution_sequence),
+        };
+        let ref_capture = CaptureTime {
+            clock_domain_id: now.clock_domain_id.clone(),
+            exposure_start_ns: now.time_ns,
+            exposure_end_ns: now.time_ns,
+            clock_uncertainty_ns: 0,
+            rolling_shutter_model: "static".to_string(),
+        };
+        let reason_codes = vec!["static_baseline_extrinsics".to_string()];
+        let solution = CalibrationSolution {
+            solution_ref: Some(sol_ref.clone()),
+            station_config_digest: config.config_digest.clone(),
+            world_frame_id: config.world_frame_id.clone(),
+            reference_capture_time: Some(ref_capture),
+            accepted_time: Some(now.clone()),
+            valid_interval: Some(TimeInterval {
+                clock_domain_id: now.clock_domain_id.clone(),
+                start_ns: now.time_ns,
+                end_ns: None,
+            }),
+            main_camera_position_enu_m: Some(main_pos),
+            rotation_enu_from_main: Some(ProtoMat3 {
+                values: rot.into_iter().flatten().collect(),
+            }),
+            correction_covariance_enu_rad2: Some(ProtoMat3 {
+                values: vec![0.0; 9],
+            }),
+            quality: Some(CalibrationQuality {
+                source: "static_baseline".to_string(),
+                matched_reference_count: 0,
+                reprojection_rmse_px: None,
+                angular_residual_rad: None,
+                reason_codes: reason_codes.clone(),
+                rotation_only_parallax_px: None,
+            }),
+        };
+        self.history.record_solution(solution.clone());
+        self.solution = Some(solution.clone());
+        self.recovery_successes = 0;
+        Some(self.publish(
+            config,
+            now.clone(),
+            CalibrationHealth::Valid,
+            Some(sol_ref),
+            Some(now.clone()),
+            reason_codes,
+            Some(solution),
+            next_seq,
+        ))
+    }
+
     pub fn process(
         &mut self,
         frame: &CameraFrame,
@@ -1222,6 +1311,19 @@ impl AuxiliaryCalibrationPipeline {
         now: &ProcessingTime,
         next_seq: &mut impl FnMut(EventType, &str) -> EventEnvelope,
     ) -> CalibrationUpdate {
+        if self.policy.estimator_id == STATIC_CALIBRATION_ESTIMATOR_ID {
+            if self.solution.is_none() {
+                if let Some(upd) = self.seed_static_baseline(now, config, next_seq) {
+                    return upd;
+                }
+            }
+            if let Some(last) = &self.last_update {
+                return CalibrationUpdate {
+                    state_event: last.state_event.clone(),
+                    diagnostics: last.diagnostics.clone(),
+                };
+            }
+        }
         let midpoint = capture_midpoint_ns(&frame.capture_time).unwrap_or(0);
         if let Some(prev) = self.last_reference_midpoint {
             if self.policy.update_period_ns > 0 && midpoint - prev < self.policy.update_period_ns {
@@ -1245,6 +1347,12 @@ impl AuxiliaryCalibrationPipeline {
         config: &StationConfig,
         next_seq: &mut impl FnMut(EventType, &str) -> EventEnvelope,
     ) -> Option<CalibrationUpdate> {
+        if self.policy.estimator_id == STATIC_CALIBRATION_ESTIMATOR_ID {
+            if self.solution.is_some() {
+                return None;
+            }
+            return self.seed_static_baseline(now, config, next_seq);
+        }
         let state = self.state.as_ref()?;
         let sol = self.solution.as_ref()?;
         if state.health == CalibrationHealth::Stale as i32 {
@@ -1518,5 +1626,115 @@ mod tests {
             assert!(p[0] > ox as f64 && p[0] < (ox + 7 * sq) as f64);
             assert!(p[1] > oy as f64 && p[1] < (oy + 5 * sq) as f64);
         }
+    }
+
+    fn static_test_policy() -> CalibrationPolicy {
+        CalibrationPolicy {
+            type_tag: None,
+            update_period_ns: 0,
+            stale_after_ns: 1_000_000_000,
+            recovery_success_count: 1,
+            minimum_reference_count: 4,
+            maximum_reprojection_rmse_px: 2.0,
+            maximum_rotation_only_parallax_px: None,
+            estimator_id: STATIC_CALIBRATION_ESTIMATOR_ID.to_string(),
+        }
+    }
+
+    fn static_test_config() -> StationConfig {
+        // 90 deg rotation around Z: +X_cam -> +Y_enu, +Y_cam -> -X_enu, +Z_cam -> +Z_enu
+        StationConfig {
+            station_id: "st-static".to_string(),
+            config_version: "1".to_string(),
+            config_digest: "digest-static".to_string(),
+            world_frame_id: "lab-world".to_string(),
+            main_camera_position_enu_m: Some(ProtoVec3 {
+                x: 1.5,
+                y: -2.0,
+                z: 3.25,
+            }),
+            baseline_orientation_enu_from_main: Some(ProtoMat3 {
+                values: vec![0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn static_baseline_rejects_missing_or_improper_extrinsics() {
+        let mut cfg = static_test_config();
+        assert!(validate_static_baseline_config(&cfg).is_ok());
+
+        cfg.main_camera_position_enu_m = None;
+        assert!(validate_static_baseline_config(&cfg).is_err());
+
+        let mut cfg_non_rot = static_test_config();
+        cfg_non_rot.baseline_orientation_enu_from_main = Some(ProtoMat3 {
+            values: vec![2.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        });
+        assert!(validate_static_baseline_config(&cfg_non_rot).is_err());
+    }
+
+    #[test]
+    fn static_baseline_seeds_once_and_never_goes_stale() {
+        let cfg = static_test_config();
+        let mut pipe = AuxiliaryCalibrationPipeline::new(
+            cfg.station_id.clone(),
+            "sess-1".to_string(),
+            cfg.config_digest.clone(),
+            static_test_policy(),
+        );
+        let mut seq = 0u64;
+        let mut next_seq = |et: EventType, dig: &str| {
+            seq += 1;
+            EventEnvelope {
+                schema_version: "event-v1".to_string(),
+                event_type: et as i32,
+                station_id: cfg.station_id.clone(),
+                station_session_id: "sess-1".to_string(),
+                sequence_no: seq,
+                station_config_digest: dig.to_string(),
+            }
+        };
+
+        let t0 = ProcessingTime {
+            clock_domain_id: "clk".to_string(),
+            time_ns: 100,
+        };
+        let upd = pipe
+            .tick(&t0, &cfg, &mut next_seq)
+            .expect("first tick should seed static baseline");
+        let state = upd.state_event.state.expect("state present");
+        assert_eq!(state.health, CalibrationHealth::Valid as i32);
+        let sol = upd.state_event.solution.expect("solution present");
+        assert_eq!(
+            sol.main_camera_position_enu_m,
+            cfg.main_camera_position_enu_m
+        );
+        assert_eq!(
+            sol.rotation_enu_from_main,
+            cfg.baseline_orientation_enu_from_main
+        );
+        assert_eq!(
+            sol.quality.as_ref().map(|q| q.source.as_str()),
+            Some("static_baseline")
+        );
+
+        // Far future tick (> stale_after_ns) must not mark static extrinsics stale
+        let t_late = ProcessingTime {
+            clock_domain_id: "clk".to_string(),
+            time_ns: 100_000_000_000,
+        };
+        assert!(pipe.tick(&t_late, &cfg, &mut next_seq).is_none());
+
+        let snap = pipe.history.snapshot_at(&CaptureTime {
+            clock_domain_id: "clk".to_string(),
+            exposure_start_ns: 50_000_000_000,
+            exposure_end_ns: 50_000_000_000,
+            clock_uncertainty_ns: 0,
+            rolling_shutter_model: "global".to_string(),
+        });
+        assert!(snap.solution.is_some());
+        assert_eq!(snap.usage, Some(CalibrationUsage::Valid));
     }
 }

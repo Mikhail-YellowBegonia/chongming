@@ -1102,8 +1102,78 @@ class CalibrationStateMachine(CalibrationStateManager):
         )
         return update
 
+    def _seed_static_baseline(
+        self, now: ProcessingTime, config: StationConfig
+    ) -> CalibrationUpdate:
+        pos = np.asarray(config.main_camera_position_enu_m, dtype=np.float64)
+        rot = np.asarray(config.baseline_orientation_enu_from_main, dtype=np.float64)
+        if pos.shape != (3,) or not np.isfinite(pos).all():
+            raise ValueError("static-baseline-v1 requires finite main_camera_position_enu_m")
+        if (
+            rot.shape != (3, 3)
+            or not np.isfinite(rot).all()
+            or not np.allclose(rot.T @ rot, np.eye(3), atol=1e-9)
+            or not math.isclose(float(np.linalg.det(rot)), 1.0, abs_tol=1e-9)
+        ):
+            raise ValueError(
+                "static-baseline-v1 requires proper rotation in baseline_orientation_enu_from_main"
+            )
+        self._solution_sequence += 1
+        solution_ref = CalibrationSolutionRef(
+            station_id=self.station_id,
+            station_session_id=self.station_session_id,
+            solution_id=CalibrationSolutionId(f"static-baseline-{self._solution_sequence}"),
+        )
+        ref_capture = CaptureTime(
+            clock_domain_id=now.clock_domain_id,
+            exposure_start_ns=now.time_ns,
+            exposure_end_ns=now.time_ns,
+            clock_uncertainty_ns=0,
+            rolling_shutter_model="static",
+        )
+        reason_codes = ("static_baseline_extrinsics",)
+        solution = CalibrationSolution(
+            solution_ref=solution_ref,
+            station_config_digest=config.config_digest,
+            world_frame_id=config.world_frame_id,
+            reference_capture_time=ref_capture,
+            accepted_time=now,
+            valid_interval=TimeInterval(
+                clock_domain_id=now.clock_domain_id,
+                start_ns=now.time_ns,
+                end_ns=None,
+            ),
+            main_camera_position_enu_m=config.main_camera_position_enu_m,
+            rotation_enu_from_main=config.baseline_orientation_enu_from_main,
+            correction_covariance_enu_rad2=((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+            quality=CalibrationQuality(
+                source="static_baseline",
+                matched_reference_count=0,
+                reprojection_rmse_px=None,
+                angular_residual_rad=None,
+                reason_codes=reason_codes,
+                rotation_only_parallax_px=None,
+            ),
+        )
+        self.history.record_solution(solution)
+        self._solution = solution
+        self._recovery_successes = 0
+        return self._publish(
+            config,
+            now,
+            CalibrationHealth.VALID,
+            solution_ref,
+            now,
+            reason_codes,
+            solution,
+        )
+
     def tick(self, now: ProcessingTime, config: StationConfig) -> CalibrationUpdate | None:
         self._check_config(config)
+        if self.policy.estimator_id == "static-baseline-v1":
+            if self._solution is not None:
+                return None
+            return self._seed_static_baseline(now, config)
         if self._state is None or self._solution is None:
             return None
         if self._state.health is CalibrationHealth.STALE:

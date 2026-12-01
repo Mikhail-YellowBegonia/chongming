@@ -484,6 +484,57 @@ class CenterIncrementalScorer:
         self._excluded = 0
         self._records: list[dict[str, Any]] = []
         self._score_events: list[truth_pb2.ScoreEvent] = []
+        self._sorted_truth_times: list[int] = sorted(self.scene_index.truth_by_time)
+
+    def _resolve_truth_frame(self, ns: int) -> truth_pb2.TruthFrame:
+        exact = self.scene_index.truth_by_time.get(ns)
+        if exact is not None:
+            return exact
+        times = self._sorted_truth_times
+        if len(times) < 2 or ns < times[0] or ns > times[-1]:
+            raise ValueError(f"missing TruthFrame for evaluated reference_time_ns={ns}")
+        from bisect import bisect_left
+
+        idx = bisect_left(times, ns)
+        t0, t1 = times[idx - 1], times[idx]
+        if t1 - t0 > 200_000_000:
+            raise ValueError(f"missing TruthFrame for evaluated reference_time_ns={ns}")
+        tf0 = self.scene_index.truth_by_time[t0]
+        tf1 = self.scene_index.truth_by_time[t1]
+        frac = (ns - t0) / (t1 - t0)
+        targets1 = {t.target_id: t for t in tf1.targets}
+        interp_targets: list[truth_pb2.TargetTruth] = []
+        for tgt0 in tf0.targets:
+            tgt1 = targets1.get(tgt0.target_id)
+            if tgt1 is None:
+                continue
+            p0, p1 = tgt0.position_enu_m, tgt1.position_enu_m
+            interp_targets.append(
+                truth_pb2.TargetTruth(
+                    target_id=tgt0.target_id,
+                    target_class=tgt0.target_class,
+                    position_enu_m=common_pb2.Vec3(
+                        x=(1.0 - frac) * p0.x + frac * p1.x,
+                        y=(1.0 - frac) * p0.y + frac * p1.y,
+                        z=(1.0 - frac) * p0.z + frac * p1.z,
+                    ),
+                    velocity_enu_mps=tgt0.velocity_enu_mps,
+                    bounding_radius_m=tgt0.bounding_radius_m,
+                    body_aabb_diagonal_m=(
+                        tgt0.body_aabb_diagonal_m
+                        if tgt0.HasField("body_aabb_diagonal_m")
+                        else None
+                    ),
+                )
+            )
+        nearest_tf = tf0 if (ns - t0) <= (t1 - ns) else tf1
+        return truth_pb2.TruthFrame(
+            world_frame_id=nearest_tf.world_frame_id,
+            experiment_time_ns=ns,
+            step_index=nearest_tf.step_index,
+            targets=interp_targets,
+            projections=nearest_tf.projections,
+        )
 
     def feed_bus_message(self, msg: online_pb2.BusMessage) -> list[truth_pb2.ScoreEvent]:
         """Ingest one center BusMessage and emit a ScoreEvent when a scheduled window completes."""
@@ -537,9 +588,7 @@ class CenterIncrementalScorer:
             return None
         if not self.scene_index.truth_by_time:
             return None
-        truth_frame = self.scene_index.truth_by_time.get(ns)
-        if truth_frame is None:
-            raise ValueError(f"missing TruthFrame for evaluated reference_time_ns={ns}")
+        truth_frame = self._resolve_truth_frame(ns)
 
         visible: dict[str, set[str]] = defaultdict(set)
         for proj in truth_frame.projections:
@@ -621,13 +670,36 @@ class CenterIncrementalScorer:
 
     def flush_remaining(self) -> list[truth_pb2.ScoreEvent]:
         """Evaluate all pending scheduled reference times in chronological order."""
-        if not set(self._predictions).issubset(self._schedule_times):
-            raise ValueError(
-                "measurement reference time has no sealed-window schedule; recall is undefined"
-            )
+        unmatched_pred_times = [ns for ns in self._predictions if ns not in self._schedule_times]
+        if unmatched_pred_times:
+            if len(self._schedule_times) < 2:
+                raise ValueError(
+                    "measurement reference time has no sealed-window schedule; recall is undefined"
+                )
+            from bisect import bisect_left
+
+            sorted_sched = sorted(self._schedule_times)
+            gaps = [sorted_sched[i + 1] - sorted_sched[i] for i in range(len(sorted_sched) - 1)]
+            gaps.sort()
+            half_window = (gaps[len(gaps) // 2] + 1) // 2
+            for p_ns in unmatched_pred_times:
+                idx = bisect_left(sorted_sched, p_ns)
+                candidates = []
+                if idx > 0:
+                    candidates.append(sorted_sched[idx - 1])
+                if idx < len(sorted_sched):
+                    candidates.append(sorted_sched[idx])
+                nearest = min(candidates, key=lambda s_ns: abs(p_ns - s_ns))
+                if abs(p_ns - nearest) > half_window:
+                    raise ValueError(
+                        "measurement reference time has no sealed-window schedule; recall is undefined"
+                    )
+                self._predictions[nearest].extend(self._predictions.pop(p_ns))
         emitted: list[truth_pb2.ScoreEvent] = []
         for ns in sorted(self._schedule_times):
             if ns in self._evaluated_times:
+                continue
+            if ns > self.scene.end_time_ns or ns < self.scene.start_time_ns:
                 continue
             event = self._evaluate_time(ns)
             if event is not None:

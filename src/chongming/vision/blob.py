@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import cv2
@@ -18,6 +19,54 @@ class BlobExtractionConfig:
     max_area_px2: float | None = None  # Maximum area (None = no limit)
     apply_dilation: bool = True  # Dilate before connected components (merge target fragments)
     dilation_kernel_size: int = 5  # Size of dilation kernel (5: better multi-target separation)
+    merge_gap_px: float | None = None  # Optional L1 radius-subtracted 2D blob merge gap
+
+
+def merge_blobs_l1(blobs: list[Blob], merge_gap_px: float) -> list[Blob]:
+    """Merge nearby blobs by Manhattan distance minus L1 45-degree-square radii (sqrt(area/2))."""
+    n = len(blobs)
+    if n <= 1:
+        return blobs
+    radii = [math.sqrt(b.area_px2 * 0.5) for b in blobs]
+    parent = list(range(n))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i in range(n):
+        cx_i, cy_i = blobs[i].centroid_px
+        for j in range(i + 1, n):
+            cx_j, cy_j = blobs[j].centroid_px
+            l1_dist = abs(cx_i - cx_j) + abs(cy_i - cy_j)
+            if l1_dist - (radii[i] + radii[j]) <= merge_gap_px:
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[rj] = ri
+
+    groups: dict[int, list[int]] = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(i)
+
+    merged: list[Blob] = []
+    for idxs in groups.values():
+        total_area = sum(blobs[i].area_px2 for i in idxs)
+        cx = sum(blobs[i].centroid_px[0] * blobs[i].area_px2 for i in idxs) / total_area
+        cy = sum(blobs[i].centroid_px[1] * blobs[i].area_px2 for i in idxs) / total_area
+        min_x = min(blobs[i].bounding_box[0] for i in idxs)
+        min_y = min(blobs[i].bounding_box[1] for i in idxs)
+        max_x = max(blobs[i].bounding_box[0] + blobs[i].bounding_box[2] for i in idxs)
+        max_y = max(blobs[i].bounding_box[1] + blobs[i].bounding_box[3] for i in idxs)
+        merged.append(
+            Blob(
+                centroid_px=(cx, cy),
+                area_px2=total_area,
+                bounding_box=(min_x, min_y, max_x - min_x, max_y - min_y),
+            )
+        )
+    return merged
 
 
 class BlobExtractionStage(Stage):
@@ -63,10 +112,14 @@ class BlobExtractionStage(Stage):
         for i in range(1, num_labels):
             area = stats[i, cv2.CC_STAT_AREA]
 
-            # Area filtering
+            # Min-area filtering before optional L1 blob merging
             if area < self.config.min_area_px2:
                 continue
-            if self.config.max_area_px2 is not None and area > self.config.max_area_px2:
+            if (
+                self.config.merge_gap_px is None
+                and self.config.max_area_px2 is not None
+                and area > self.config.max_area_px2
+            ):
                 continue
 
             centroid = (float(centroids[i, 0]), float(centroids[i, 1]))
@@ -78,6 +131,11 @@ class BlobExtractionStage(Stage):
             )
 
             blobs.append(Blob(centroid_px=centroid, area_px2=float(area), bounding_box=bbox))
+
+        if self.config.merge_gap_px is not None:
+            blobs = merge_blobs_l1(blobs, self.config.merge_gap_px)
+            if self.config.max_area_px2 is not None:
+                blobs = [b for b in blobs if b.area_px2 <= self.config.max_area_px2]
 
         context.blobs = blobs
         context.debug_data["blob_count"] = len(blobs)

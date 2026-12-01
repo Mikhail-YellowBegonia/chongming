@@ -9,6 +9,7 @@ from chongming.contracts.development import (
     CenterRegistration,
 )
 from chongming.contracts.model import ProcessingTime, SessionId
+from chongming.modules.fusion_continuity import ContinuityPolicy
 from chongming.ports.fusion import FusionEngine
 from chongming.ports.lifecycle import ModuleBinding
 from chongming.voxel_diagnostics import VoxelDiagnostics
@@ -49,8 +50,20 @@ class FusionEngineAdapter:
 
 
 class ReferenceFusionAlgorithm:
-    def __init__(self, *, postintersection: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        postintersection: bool = False,
+        voxel_cluster: bool = False,
+        continuity_tracker: bool = False,
+        continuity_policy: ContinuityPolicy | None = None,
+    ) -> None:
+        if postintersection and voxel_cluster:
+            raise ValueError("postintersection and voxel_cluster are mutually exclusive")
         self.postintersection = postintersection
+        self.voxel_cluster = voxel_cluster
+        self.continuity_tracker = continuity_tracker
+        self.continuity_policy = continuity_policy
         self.voxel_diagnostics = VoxelDiagnostics()
         self.center: CenterAssembly | None = None
         self._adapter: FusionEngineAdapter | None = None
@@ -67,6 +80,9 @@ class ReferenceFusionAlgorithm:
             clock_mapping=registration.clock_mapping,
             voxel_diagnostics=self.voxel_diagnostics,
             postintersection=self.postintersection,
+            voxel_cluster=self.voxel_cluster,
+            continuity_tracker=self.continuity_tracker,
+            continuity_policy=self.continuity_policy,
         )
         try:
             for binding in bindings:
@@ -119,3 +135,16 @@ def create_algorithm() -> ReferenceFusionAlgorithm:
 def create_postintersection_algorithm() -> ReferenceFusionAlgorithm:
     """Exhaustive refinement followed by 3 m spatial suppression before tracking."""
     return ReferenceFusionAlgorithm(postintersection=True)
+
+
+def create_voxel_cluster_algorithm(
+    *,
+    continuity_tracker: bool = False,
+    continuity_policy: ContinuityPolicy | None = None,
+) -> ReferenceFusionAlgorithm:
+    """Three-step coarse-linear -> second-round target-voxel clustering -> GLS refinement."""
+    return ReferenceFusionAlgorithm(
+        voxel_cluster=True,
+        continuity_tracker=continuity_tracker,
+        continuity_policy=continuity_policy,
+    )

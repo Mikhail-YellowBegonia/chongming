@@ -321,6 +321,8 @@ impl Mog2Model {
 #[derive(Debug, Clone, Copy)]
 pub struct ConnectedComponent {
     pub area: usize,
+    pub min_x: usize,
+    pub min_y: usize,
     pub width: usize,
     pub height: usize,
     pub centroid_x: f64,
@@ -390,6 +392,8 @@ fn connected_components_with_pixels(
             inspect(&queue);
             out.push(ConnectedComponent {
                 area,
+                min_x,
+                min_y,
                 width: max_x - min_x + 1,
                 height: max_y - min_y + 1,
                 centroid_x: sum_x / (area as f64),
@@ -410,6 +414,125 @@ fn filter_small_components(mask: &[u8], w: usize, h: usize, minimum_area: f64) -
         }
     });
     filtered
+}
+
+fn merge_components_l1(
+    components: Vec<ConnectedComponent>,
+    merge_gap_px: f64,
+) -> Vec<ConnectedComponent> {
+    let n = components.len();
+    if n <= 1 {
+        return components;
+    }
+    // Under L1 (Manhattan) metric, a 45-degree square of radius r has area A = 2 * r^2.
+    let radii: Vec<f64> = components
+        .iter()
+        .map(|c| ((c.area as f64) * 0.5).sqrt())
+        .collect();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for i in 0..n {
+        let ci = &components[i];
+        for j in (i + 1)..n {
+            let cj = &components[j];
+            let l1_dist =
+                (ci.centroid_x - cj.centroid_x).abs() + (ci.centroid_y - cj.centroid_y).abs();
+            if l1_dist - (radii[i] + radii[j]) <= merge_gap_px {
+                let ri = find(&mut parent, i);
+                let rj = find(&mut parent, j);
+                if ri != rj {
+                    parent[rj] = ri;
+                }
+            }
+        }
+    }
+    let mut groups: std::collections::BTreeMap<usize, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for i in 0..n {
+        let r = find(&mut parent, i);
+        groups.entry(r).or_default().push(i);
+    }
+    let mut merged = Vec::with_capacity(groups.len());
+    for idxs in groups.into_values() {
+        let mut total_area = 0usize;
+        let mut sum_x = 0.0_f64;
+        let mut sum_y = 0.0_f64;
+        let mut min_x = usize::MAX;
+        let mut min_y = usize::MAX;
+        let mut max_x = 0usize;
+        let mut max_y = 0usize;
+        for i in idxs {
+            let c = &components[i];
+            let a = c.area as f64;
+            total_area += c.area;
+            sum_x += c.centroid_x * a;
+            sum_y += c.centroid_y * a;
+            min_x = min_x.min(c.min_x);
+            min_y = min_y.min(c.min_y);
+            max_x = max_x.max(c.min_x + c.width - 1);
+            max_y = max_y.max(c.min_y + c.height - 1);
+        }
+        let denom = total_area as f64;
+        merged.push(ConnectedComponent {
+            area: total_area,
+            min_x,
+            min_y,
+            width: max_x - min_x + 1,
+            height: max_y - min_y + 1,
+            centroid_x: sum_x / denom,
+            centroid_y: sum_y / denom,
+        });
+    }
+    merged
+}
+
+#[cfg(test)]
+#[test]
+fn merge_components_l1_subtracts_radii_and_merges_close_blobs() {
+    // Two blobs of area 8 -> L1 radius sqrt(4) = 2.0 each -> r1 + r2 = 4.0.
+    // Distance = |10 - 16| + |10 - 10| = 6.0 -> gap = 6.0 - 4.0 = 2.0 <= 2.0 -> merged.
+    // Third blob far away at x=50 stays separate.
+    let blobs = vec![
+        ConnectedComponent {
+            area: 8,
+            min_x: 9,
+            min_y: 9,
+            width: 3,
+            height: 3,
+            centroid_x: 10.0,
+            centroid_y: 10.0,
+        },
+        ConnectedComponent {
+            area: 8,
+            min_x: 15,
+            min_y: 9,
+            width: 3,
+            height: 3,
+            centroid_x: 16.0,
+            centroid_y: 10.0,
+        },
+        ConnectedComponent {
+            area: 8,
+            min_x: 49,
+            min_y: 9,
+            width: 3,
+            height: 3,
+            centroid_x: 50.0,
+            centroid_y: 10.0,
+        },
+    ];
+    let merged = merge_components_l1(blobs, 2.0);
+    assert_eq!(merged.len(), 2);
+    assert_eq!(merged[0].area, 16);
+    assert!((merged[0].centroid_x - 13.0).abs() < 1e-9);
+    assert_eq!(merged[0].width, 9);
+    assert_eq!(merged[1].area, 8);
 }
 
 #[cfg(test)]
@@ -920,15 +1043,25 @@ impl WorkbenchDetector {
             motion_mask
         };
 
-        let area_filtered_mask =
-            filter_small_components(&filtered_mask, w, h, self.policy.minimum_component_area_px2);
-        // Blob extraction
-        let working_mask = if !self.blob_offsets.is_empty() {
-            dilate_binary(&area_filtered_mask, w, h, &self.blob_offsets)
+        // Blob extraction: single-pass CC when no blob dilation is configured
+        let mut components = if !self.blob_offsets.is_empty() {
+            let area_filtered_mask = filter_small_components(
+                &filtered_mask,
+                w,
+                h,
+                self.policy.minimum_component_area_px2,
+            );
+            let working_mask = dilate_binary(&area_filtered_mask, w, h, &self.blob_offsets);
+            connected_components_8(&working_mask, w, h)
         } else {
-            area_filtered_mask
+            connected_components_8(&filtered_mask, w, h)
+                .into_iter()
+                .filter(|c| (c.area as f64) >= self.policy.minimum_component_area_px2)
+                .collect()
         };
-        let components = connected_components_8(&working_mask, w, h);
+        if let Some(merge_gap_px) = self.policy.blob_merge_gap_px {
+            components = merge_components_l1(components, merge_gap_px);
+        }
         let scale = self.policy.downsample_factor as f64;
         let mut candidates = Vec::new();
         for comp in components {
