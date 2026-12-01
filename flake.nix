@@ -20,6 +20,7 @@
         LD_LIBRARY_PATH = lib.makeLibraryPath [
           pkgs.stdenv.cc.cc.lib
           pkgs.zlib
+          pkgs.ffmpeg.lib
         ];
         UV_PYTHON_DOWNLOADS = "never";
       };
@@ -111,6 +112,8 @@
                   pkgs.uv
                   pkgs.godot_4_7
                   pkgs.ffmpeg
+                  pkgs.ffmpeg.dev
+                  pkgs.pkg-config
                   pkgs.ruff
                   pkgs.rustc
                   pkgs.cargo
@@ -137,6 +140,8 @@
                 pkgs.python312
                 pkgs.uv
                 pkgs.ffmpeg
+                pkgs.ffmpeg.dev
+                pkgs.pkg-config
                 pkgs.ruff
                 pkgs.rustc
                 pkgs.cargo
@@ -159,6 +164,7 @@
               pkgs.mesa
               pkgs.stdenv.cc.cc.lib
               pkgs.zlib
+              pkgs.ffmpeg.lib
             ];
             LIBGL_ALWAYS_SOFTWARE = "1";
             LIBGL_DRIVERS_PATH = "${pkgs.mesa}/lib/dri";

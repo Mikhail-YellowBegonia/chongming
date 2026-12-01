@@ -1,11 +1,8 @@
 //! FrameSource abstraction and virtual V-Switch video packet decoder.
 
-use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::thread::{self, JoinHandle};
+use std::collections::HashMap;
+use std::ffi::{c_char, c_int, c_void, CStr};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
@@ -134,252 +131,104 @@ pub fn split_annex_b_nals(payload: &[u8]) -> Vec<&[u8]> {
     nals
 }
 
-struct PendingH264Meta {
-    station_id: String,
-    station_session_id: String,
-    camera_role: CameraRole,
-    frame_id: String,
-    capture_time: CaptureTime,
-    camera_config_ref: String,
-    frame_index: u64,
-    enqueued_at: Instant,
+extern "C" {
+    fn cm_h264_new(
+        width: c_int,
+        height: c_int,
+        err_buf: *mut c_char,
+        err_cap: usize,
+    ) -> *mut c_void;
+    fn cm_h264_decode_rgb24(
+        handle: *mut c_void,
+        data: *const u8,
+        len: usize,
+        out_rgb: *mut u8,
+        out_cap: usize,
+        err_buf: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn cm_h264_free(handle: *mut c_void);
 }
 
-struct FfmpegPipe {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    rx: Receiver<Result<Vec<u8>, FrameSourceError>>,
-    reader_thread: Option<JoinHandle<()>>,
-    stderr_thread: Option<JoinHandle<String>>,
+fn c_err_string(buf: &[c_char]) -> String {
+    // SAFETY: `cm_h264_*` always NUL-terminates `err_buf` via `snprintf` when writing an error,
+    // and the caller zero-initializes `buf`.
+    unsafe { CStr::from_ptr(buf.as_ptr()) }
+        .to_string_lossy()
+        .trim()
+        .to_string()
 }
 
-impl FfmpegPipe {
-    fn spawn(
-        ffmpeg_bin: &Path,
-        width_px: u32,
-        height_px: u32,
-        frame_bytes: usize,
-        first_au_bytes: usize,
-    ) -> Result<Self, FrameSourceError> {
-        let width_u16 = u16::try_from(width_px).map_err(|_| {
-            FrameSourceError::InvalidPacket(format!("H.264 width {width_px} exceeds IVF u16 limit"))
-        })?;
-        let height_u16 = u16::try_from(height_px).map_err(|_| {
-            FrameSourceError::InvalidPacket(format!(
-                "H.264 height {height_px} exceeds IVF u16 limit"
-            ))
-        })?;
-        // 32-byte IVF header + 12-byte first frame header + first access unit payload.
-        let probesize = (32usize + 12 + first_au_bytes).max(32);
-
-        let mut cmd = Command::new(ffmpeg_bin);
-        cmd.args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-flags",
-            "low_delay",
-            "-probesize",
-            &probesize.to_string(),
-            "-analyzeduration",
-            "0",
-            "-fpsprobesize",
-            "0",
-            "-threads",
-            "1",
-            "-f",
-            "ivf",
-            "-i",
-            "pipe:0",
-            "-fps_mode",
-            "passthrough",
-            "-flush_packets",
-            "1",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "pipe:1",
-        ]);
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().map_err(|err| {
-            FrameSourceError::DecodeFailed(format!(
-                "failed to spawn ffmpeg ({}): {err}",
-                ffmpeg_bin.display()
-            ))
-        })?;
-
-        let mut stdin = child.stdin.take().ok_or_else(|| {
-            FrameSourceError::DecodeFailed("failed to capture ffmpeg stdin".to_string())
-        })?;
-        let mut stdout = child.stdout.take().ok_or_else(|| {
-            FrameSourceError::DecodeFailed("failed to capture ffmpeg stdout".to_string())
-        })?;
-        let mut stderr = child.stderr.take().ok_or_else(|| {
-            FrameSourceError::DecodeFailed("failed to capture ffmpeg stderr".to_string())
-        })?;
-
-        let mut ivf_header = [0u8; 32];
-        ivf_header[0..4].copy_from_slice(b"DKIF");
-        ivf_header[4..6].copy_from_slice(&0u16.to_le_bytes());
-        ivf_header[6..8].copy_from_slice(&32u16.to_le_bytes());
-        ivf_header[8..12].copy_from_slice(b"H264");
-        ivf_header[12..14].copy_from_slice(&width_u16.to_le_bytes());
-        ivf_header[14..16].copy_from_slice(&height_u16.to_le_bytes());
-        ivf_header[16..20].copy_from_slice(&30u32.to_le_bytes());
-        ivf_header[20..24].copy_from_slice(&1u32.to_le_bytes());
-        ivf_header[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
-        ivf_header[28..32].copy_from_slice(&0u32.to_le_bytes());
-        stdin.write_all(&ivf_header)?;
-
-        let (tx, rx) = mpsc::channel();
-        let reader_thread = thread::spawn(move || loop {
-            let mut buf = vec![0u8; frame_bytes];
-            let mut read_total = 0usize;
-            while read_total < frame_bytes {
-                match stdout.read(&mut buf[read_total..]) {
-                    Ok(0) => {
-                        if read_total > 0 {
-                            let _ = tx.send(Err(FrameSourceError::DecodeFailed(format!(
-                                "FFmpeg stdout truncated at {read_total} bytes, expected {frame_bytes}"
-                            ))));
-                        }
-                        return;
-                    }
-                    Ok(n) => read_total += n,
-                    Err(err) => {
-                        let _ = tx.send(Err(FrameSourceError::Io(err)));
-                        return;
-                    }
-                }
-            }
-            if tx.send(Ok(buf)).is_err() {
-                return;
-            }
-        });
-
-        let stderr_thread = thread::spawn(move || {
-            let mut err_buf = String::new();
-            let _ = stderr.read_to_string(&mut err_buf);
-            err_buf
-        });
-
-        Ok(Self {
-            child,
-            stdin: Some(stdin),
-            rx,
-            reader_thread: Some(reader_thread),
-            stderr_thread: Some(stderr_thread),
-        })
-    }
-
-    fn write_frame(&mut self, au: &[u8], pts: u64) -> Result<(), FrameSourceError> {
-        let au_len = u32::try_from(au.len()).map_err(|_| {
-            FrameSourceError::InvalidPacket(format!("H.264 access unit too large: {}", au.len()))
-        })?;
-        let stdin = self.stdin.as_mut().ok_or_else(|| {
-            FrameSourceError::DecodeFailed("FFmpeg pipe stdin already closed".to_string())
-        })?;
-        let mut frame_hdr = [0u8; 12];
-        frame_hdr[0..4].copy_from_slice(&au_len.to_le_bytes());
-        frame_hdr[4..12].copy_from_slice(&pts.to_le_bytes());
-        stdin.write_all(&frame_hdr)?;
-        stdin.write_all(au)?;
-        stdin.flush()?;
-        Ok(())
-    }
-
-    fn recv_frame(&self) -> Result<Vec<u8>, FrameSourceError> {
-        match self.rx.recv() {
-            Ok(res) => res,
-            Err(_) => Err(FrameSourceError::DecodeFailed(
-                "FFmpeg stdout closed before producing expected frame".to_string(),
-            )),
-        }
-    }
-
-    fn finish_and_check(&mut self) -> Result<(), FrameSourceError> {
-        self.stdin.take();
-        if let Some(handle) = self.reader_thread.take() {
-            let _ = handle.join();
-        }
-        let status = self.child.wait()?;
-        let stderr_text = self
-            .stderr_thread
-            .take()
-            .and_then(|h| h.join().ok())
-            .unwrap_or_default();
-        if !status.success() {
-            return Err(FrameSourceError::DecodeFailed(format!(
-                "FFmpeg H.264 decode failed ({status}): {}",
-                stderr_text.trim()
-            )));
-        }
-        Ok(())
-    }
-}
-
-impl Drop for FfmpegPipe {
-    fn drop(&mut self) {
-        self.stdin.take();
-        if let Ok(None) = self.child.try_wait() {
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
-        if let Some(handle) = self.reader_thread.take() {
-            let _ = handle.join();
-        }
-        if let Some(handle) = self.stderr_thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-/// Persistent `ffmpeg` pipe Annex-B H.264 decoder yielding RGB8 frames with 1-frame pipeline lag.
+/// Zero-lag in-process Annex-B H.264 decoder backed by `libavcodec` + `libswscale`.
 pub struct H264StreamDecoder {
     width_px: u32,
     height_px: u32,
     frame_bytes: usize,
-    ffmpeg_bin: PathBuf,
     sps: Option<Vec<u8>>,
     pps: Option<Vec<u8>>,
-    pipe: Option<FfmpegPipe>,
-    pending: VecDeque<PendingH264Meta>,
-    frame_seq: u64,
+    initialized: bool,
+    handle: *mut c_void,
+}
+
+// SAFETY: `CmH264Decoder` holds thread-local `AVCodecContext` (`thread_count = 1`) and
+// `SwsContext` exclusively owned by this struct, accessed only via `&mut self`.
+unsafe impl Send for H264StreamDecoder {}
+
+impl Drop for H264StreamDecoder {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: `self.handle` was allocated by `cm_h264_new` and is freed once here.
+            unsafe { cm_h264_free(self.handle) };
+            self.handle = std::ptr::null_mut();
+        }
+    }
 }
 
 impl H264StreamDecoder {
     pub fn new(
         width_px: u32,
         height_px: u32,
-        ffmpeg_bin: Option<&str>,
+        _ffmpeg_bin: Option<&str>,
     ) -> Result<Self, FrameSourceError> {
         if width_px == 0 || height_px == 0 {
             return Err(FrameSourceError::InvalidPacket(
                 "H.264 stream dimensions must be positive".to_string(),
             ));
         }
+        let width_i32 = c_int::try_from(width_px).map_err(|_| {
+            FrameSourceError::InvalidPacket(format!("H.264 width {width_px} exceeds i32"))
+        })?;
+        let height_i32 = c_int::try_from(height_px).map_err(|_| {
+            FrameSourceError::InvalidPacket(format!("H.264 height {height_px} exceeds i32"))
+        })?;
         let frame_bytes = (width_px as usize)
             .checked_mul(height_px as usize)
             .and_then(|n| n.checked_mul(3))
             .ok_or_else(|| FrameSourceError::InvalidPacket("image byte count overflow".into()))?;
+
+        let mut err_buf = [0 as c_char; 256];
+        // SAFETY: `err_buf` is valid for writes of `err_buf.len()` bytes.
+        let handle =
+            unsafe { cm_h264_new(width_i32, height_i32, err_buf.as_mut_ptr(), err_buf.len()) };
+        if handle.is_null() {
+            return Err(FrameSourceError::DecodeFailed(format!(
+                "libavcodec H.264 init failed: {}",
+                c_err_string(&err_buf)
+            )));
+        }
+
         Ok(Self {
             width_px,
             height_px,
             frame_bytes,
-            ffmpeg_bin: resolve_ffmpeg_bin(ffmpeg_bin),
             sps: None,
             pps: None,
-            pipe: None,
-            pending: VecDeque::new(),
-            frame_seq: 0,
+            initialized: false,
+            handle,
         })
     }
 
-    fn build_access_unit(
+    pub fn decode(
         &mut self,
         payload: &[u8],
         is_keyframe: bool,
@@ -438,107 +287,37 @@ impl H264StreamDecoder {
         })?;
 
         let mut au = Vec::new();
-        if self.pipe.is_none() || saw_idr || is_keyframe || saw_param_update {
+        if !self.initialized || saw_idr || is_keyframe || saw_param_update {
             au.extend_from_slice(sps);
             au.extend_from_slice(pps);
         }
         for nal in picture_nals {
             au.extend_from_slice(&nal);
         }
-        Ok(au)
-    }
 
-    fn assemble_decoded_frame(&self, meta: PendingH264Meta, pixels: Vec<u8>) -> DecodedFrame {
-        let decode_ns = u64::try_from(meta.enqueued_at.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        let digest = hex::encode(Sha256::digest(&pixels));
-        DecodedFrame {
-            frame: CameraFrame {
-                station_id: meta.station_id,
-                station_session_id: meta.station_session_id,
-                camera_role: meta.camera_role,
-                frame_id: meta.frame_id,
-                capture_time: meta.capture_time,
-                image: ImagePlane {
-                    width_px: self.width_px,
-                    height_px: self.height_px,
-                    pixel_format: LocalPixelFormat::Rgb8,
-                    row_stride_bytes: (self.width_px as usize) * 3,
-                    pixels,
-                },
-                camera_config_ref: meta.camera_config_ref,
-            },
-            frame_index: meta.frame_index,
-            decode_duration_ns: decode_ns,
-            decoded_pixel_sha256: digest,
-        }
-    }
-
-    fn push_packet(
-        &mut self,
-        meta: PendingH264Meta,
-        payload: &[u8],
-        is_keyframe: bool,
-    ) -> Result<Option<DecodedFrame>, FrameSourceError> {
-        let au = self.build_access_unit(payload, is_keyframe)?;
-        if self.pipe.is_none() {
-            self.pipe = Some(FfmpegPipe::spawn(
-                &self.ffmpeg_bin,
-                self.width_px,
-                self.height_px,
-                self.frame_bytes,
+        let mut out_rgb = vec![0u8; self.frame_bytes];
+        let mut err_buf = [0 as c_char; 256];
+        // SAFETY: `self.handle` is a valid non-null handle from `cm_h264_new`, and `au`,
+        // `out_rgb`, `err_buf` point to valid buffers of their respective lengths.
+        let rc = unsafe {
+            cm_h264_decode_rgb24(
+                self.handle,
+                au.as_ptr(),
                 au.len(),
-            )?);
-        }
-        let pts = self.frame_seq;
-        self.frame_seq += 1;
-        if let Some(pipe) = self.pipe.as_mut() {
-            pipe.write_frame(&au, pts)?;
-        }
-        self.pending.push_back(meta);
-
-        if self.pending.len() >= 2 {
-            let pixels = match self.pipe.as_ref() {
-                Some(pipe) => pipe.recv_frame(),
-                None => Err(FrameSourceError::DecodeFailed(
-                    "FFmpeg pipe not initialized".to_string(),
-                )),
-            };
-            let pixels = match pixels {
-                Ok(p) => p,
-                Err(err) => {
-                    if let Some(mut pipe) = self.pipe.take() {
-                        pipe.finish_and_check()?;
-                    }
-                    return Err(err);
-                }
-            };
-            let ready_meta = self.pending.pop_front().ok_or_else(|| {
-                FrameSourceError::DecodeFailed("pending metadata queue underflow".to_string())
-            })?;
-            return Ok(Some(self.assemble_decoded_frame(ready_meta, pixels)));
-        }
-        Ok(None)
-    }
-
-    fn flush(&mut self) -> Result<Vec<DecodedFrame>, FrameSourceError> {
-        let Some(mut pipe) = self.pipe.take() else {
-            return Ok(Vec::new());
+                out_rgb.as_mut_ptr(),
+                out_rgb.len(),
+                err_buf.as_mut_ptr(),
+                err_buf.len(),
+            )
         };
-        // Closing stdin signals EOF to ffmpeg so it flushes the final buffered frame.
-        pipe.stdin.take();
-        let mut flushed = Vec::with_capacity(self.pending.len());
-        while let Some(meta) = self.pending.pop_front() {
-            let pixels = match pipe.recv_frame() {
-                Ok(p) => p,
-                Err(err) => {
-                    pipe.finish_and_check()?;
-                    return Err(err);
-                }
-            };
-            flushed.push(self.assemble_decoded_frame(meta, pixels));
+        if rc != 0 {
+            return Err(FrameSourceError::DecodeFailed(format!(
+                "libavcodec H.264 decode failed: {}",
+                c_err_string(&err_buf)
+            )));
         }
-        pipe.finish_and_check()?;
-        Ok(flushed)
+        self.initialized = true;
+        Ok(out_rgb)
     }
 }
 
@@ -546,7 +325,7 @@ pub fn decode_video_packet(
     packet: FramedVideoPacket,
     h264_decoders: &mut HashMap<(String, i32), H264StreamDecoder>,
     ffmpeg_bin: Option<&str>,
-) -> Result<Option<DecodedFrame>, FrameSourceError> {
+) -> Result<DecodedFrame, FrameSourceError> {
     if packet.station_id.is_empty()
         || packet.station_session_id.is_empty()
         || packet.frame_id.is_empty()
@@ -589,7 +368,7 @@ pub fn decode_video_packet(
     let height = packet.height_px;
     let codec = VideoCodec::try_from(packet.codec).unwrap_or(VideoCodec::Unspecified);
 
-    match codec {
+    let (pixels, pixel_format, stride, decode_ns) = match codec {
         VideoCodec::Raw => {
             let pb_fmt =
                 PixelFormat::try_from(packet.pixel_format).unwrap_or(PixelFormat::Unspecified);
@@ -619,27 +398,7 @@ pub fn decode_video_packet(
                 )));
             }
             let elapsed = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            let digest = hex::encode(Sha256::digest(&packet.payload));
-            Ok(Some(DecodedFrame {
-                frame: CameraFrame {
-                    station_id: packet.station_id,
-                    station_session_id: packet.station_session_id,
-                    camera_role: role,
-                    frame_id: packet.frame_id,
-                    capture_time,
-                    image: ImagePlane {
-                        width_px: width,
-                        height_px: height,
-                        pixel_format: fmt,
-                        row_stride_bytes: stride,
-                        pixels: packet.payload,
-                    },
-                    camera_config_ref: packet.station_config_digest,
-                },
-                frame_index: packet.frame_index,
-                decode_duration_ns: elapsed,
-                decoded_pixel_sha256: digest,
-            }))
+            (packet.payload, fmt, stride, elapsed)
         }
         VideoCodec::H264 => {
             let key = (packet.station_id.clone(), role as i32);
@@ -657,22 +416,44 @@ pub fn decode_video_packet(
                     entry.insert(H264StreamDecoder::new(width, height, ffmpeg_bin)?)
                 }
             };
-            let meta = PendingH264Meta {
-                station_id: packet.station_id,
-                station_session_id: packet.station_session_id,
-                camera_role: role,
-                frame_id: packet.frame_id,
-                capture_time,
-                camera_config_ref: packet.station_config_digest,
-                frame_index: packet.frame_index,
-                enqueued_at: Instant::now(),
-            };
-            decoder.push_packet(meta, &packet.payload, packet.is_keyframe)
+            let t0 = Instant::now();
+            let decoded = decoder.decode(&packet.payload, packet.is_keyframe)?;
+            let elapsed = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            (
+                decoded,
+                LocalPixelFormat::Rgb8,
+                (width as usize) * 3,
+                elapsed,
+            )
         }
-        other => Err(FrameSourceError::InvalidPacket(format!(
-            "unsupported FramedVideoPacket codec: {other:?}"
-        ))),
-    }
+        other => {
+            return Err(FrameSourceError::InvalidPacket(format!(
+                "unsupported FramedVideoPacket codec: {other:?}"
+            )));
+        }
+    };
+
+    let digest = hex::encode(Sha256::digest(&pixels));
+    Ok(DecodedFrame {
+        frame: CameraFrame {
+            station_id: packet.station_id,
+            station_session_id: packet.station_session_id,
+            camera_role: role,
+            frame_id: packet.frame_id,
+            capture_time,
+            image: ImagePlane {
+                width_px: width,
+                height_px: height,
+                pixel_format,
+                row_stride_bytes: stride,
+                pixels,
+            },
+            camera_config_ref: packet.station_config_digest,
+        },
+        frame_index: packet.frame_index,
+        decode_duration_ns: decode_ns,
+        decoded_pixel_sha256: digest,
+    })
 }
 
 /// FrameSource reading `StationConfig`, `FramedVideoPacket`, and `ProgressReport` from V-Switch.
@@ -682,8 +463,6 @@ pub struct VirtualBusFrameSource<R> {
     ffmpeg_bin: Option<String>,
     h264_decoders: HashMap<(String, i32), H264StreamDecoder>,
     pending_configs: Vec<StationConfig>,
-    ready_frames: VecDeque<DecodedFrame>,
-    eof_reached: bool,
 }
 
 impl<R: tokio::io::AsyncRead + Unpin> VirtualBusFrameSource<R> {
@@ -694,22 +473,7 @@ impl<R: tokio::io::AsyncRead + Unpin> VirtualBusFrameSource<R> {
             ffmpeg_bin,
             h264_decoders: HashMap::new(),
             pending_configs: Vec::new(),
-            ready_frames: VecDeque::new(),
-            eof_reached: false,
         }
-    }
-
-    fn flush_h264_decoders(&mut self) -> Result<(), FrameSourceError> {
-        let mut keys: Vec<(String, i32)> = self.h264_decoders.keys().cloned().collect();
-        keys.sort();
-        for key in keys {
-            if let Some(decoder) = self.h264_decoders.get_mut(&key) {
-                for frame in decoder.flush()? {
-                    self.ready_frames.push_back(frame);
-                }
-            }
-        }
-        Ok(())
     }
 }
 
@@ -719,12 +483,6 @@ impl<R: tokio::io::AsyncRead + Unpin> FrameSource for VirtualBusFrameSource<R> {
     }
 
     async fn next_frame(&mut self) -> Result<Option<DecodedFrame>, FrameSourceError> {
-        if let Some(frame) = self.ready_frames.pop_front() {
-            return Ok(Some(frame));
-        }
-        if self.eof_reached {
-            return Ok(None);
-        }
         loop {
             let msg: Option<crate::proto::BusMessage> = tokio::time::timeout(
                 self.timeout,
@@ -733,27 +491,22 @@ impl<R: tokio::io::AsyncRead + Unpin> FrameSource for VirtualBusFrameSource<R> {
             .await
             .map_err(|_| BusClientError::Timeout(self.timeout))??;
             let Some(msg) = msg else {
-                self.eof_reached = true;
-                self.flush_h264_decoders()?;
-                return Ok(self.ready_frames.pop_front());
+                return Ok(None);
             };
             match msg.payload {
                 Some(bus_message::Payload::StationConfig(cfg)) => {
                     self.pending_configs.push(cfg);
                 }
                 Some(bus_message::Payload::VideoPacket(packet)) => {
-                    if let Some(decoded) = decode_video_packet(
+                    let decoded = decode_video_packet(
                         packet,
                         &mut self.h264_decoders,
                         self.ffmpeg_bin.as_deref(),
-                    )? {
-                        return Ok(Some(decoded));
-                    }
+                    )?;
+                    return Ok(Some(decoded));
                 }
                 Some(bus_message::Payload::ProgressReport(report)) if report.finite_end_reached => {
-                    self.eof_reached = true;
-                    self.flush_h264_decoders()?;
-                    return Ok(self.ready_frames.pop_front());
+                    return Ok(None);
                 }
                 other => {
                     return Err(FrameSourceError::UnexpectedMessage(format!("{other:?}")));
@@ -764,8 +517,6 @@ impl<R: tokio::io::AsyncRead + Unpin> FrameSource for VirtualBusFrameSource<R> {
 
     fn close(&mut self) {
         self.h264_decoders.clear();
-        self.ready_frames.clear();
-        self.eof_reached = true;
     }
 }
 
@@ -828,12 +579,15 @@ impl BusWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
 
     fn synthetic_h264_aus(
         width: u32,
         height: u32,
         frame_count: usize,
         gop: usize,
+        profile: &str,
     ) -> (Vec<Vec<u8>>, Vec<u8>) {
         let ffmpeg = resolve_ffmpeg_bin(None);
         let h264_out = Command::new(&ffmpeg)
@@ -850,7 +604,7 @@ mod tests {
                 "-c:v",
                 "libx264",
                 "-profile:v",
-                "baseline",
+                profile,
                 "-g",
                 &gop.to_string(),
                 "-bf",
@@ -916,77 +670,38 @@ mod tests {
         (aus, ref_out.stdout)
     }
 
-    fn test_meta(idx: usize) -> PendingH264Meta {
-        PendingH264Meta {
-            station_id: "st-1".to_string(),
-            station_session_id: "sess-1".to_string(),
-            camera_role: CameraRole::Main,
-            frame_id: format!("f-{idx}"),
-            capture_time: CaptureTime {
-                clock_domain_id: "sim".to_string(),
-                exposure_start_ns: (idx as i64) * 40_000_000,
-                exposure_end_ns: (idx as i64) * 40_000_000 + 1_000_000,
-                clock_uncertainty_ns: 1000,
-                rolling_shutter_model: "global".to_string(),
-            },
-            camera_config_ref: "cfg-digest".to_string(),
-            frame_index: idx as u64,
-            enqueued_at: Instant::now(),
-        }
-    }
-
     #[test]
-    fn persistent_h264_pipe_decodes_multi_gop_bit_exact() {
+    fn libavcodec_h264_decodes_multi_gop_zero_lag_bit_exact() {
         let (width, height, count) = (64u32, 64u32, 10usize);
         let frame_bytes = (width as usize) * (height as usize) * 3;
-        let (aus, ref_rgb) = synthetic_h264_aus(width, height, count, 4);
-        assert_eq!(ref_rgb.len(), count * frame_bytes);
+        for profile in ["baseline", "high"] {
+            let (aus, ref_rgb) = synthetic_h264_aus(width, height, count, 4, profile);
+            assert_eq!(ref_rgb.len(), count * frame_bytes);
 
-        let mut dec = H264StreamDecoder::new(width, height, None).unwrap();
-        let mut decoded = Vec::new();
-        for (i, au) in aus.iter().enumerate() {
-            if let Some(frame) = dec.push_packet(test_meta(i), au, i % 4 == 0).unwrap() {
-                decoded.push(frame);
+            let mut dec = H264StreamDecoder::new(width, height, None).unwrap();
+            for (i, au) in aus.iter().enumerate() {
+                let pixels = dec.decode(au, i % 4 == 0).unwrap();
+                let expected = &ref_rgb[i * frame_bytes..(i + 1) * frame_bytes];
+                assert_eq!(pixels.as_slice(), expected, "profile={profile} frame={i}");
             }
         }
-        decoded.extend(dec.flush().unwrap());
-
-        assert_eq!(decoded.len(), count);
-        for (i, frame) in decoded.iter().enumerate() {
-            assert_eq!(frame.frame_index, i as u64);
-            assert_eq!(frame.frame.frame_id, format!("f-{i}"));
-            let expected = &ref_rgb[i * frame_bytes..(i + 1) * frame_bytes];
-            assert_eq!(
-                frame.frame.image.pixels.as_slice(),
-                expected,
-                "frame {i} mismatch"
-            );
-        }
     }
 
     #[test]
-    fn persistent_h264_pipe_decodes_single_frame_on_flush() {
+    fn libavcodec_h264_decodes_single_frame_immediately() {
         let (width, height) = (64u32, 64u32);
-        let (aus, ref_rgb) = synthetic_h264_aus(width, height, 1, 1);
+        let (aus, ref_rgb) = synthetic_h264_aus(width, height, 1, 1, "baseline");
 
         let mut dec = H264StreamDecoder::new(width, height, None).unwrap();
-        assert!(dec
-            .push_packet(test_meta(0), &aus[0], true)
-            .unwrap()
-            .is_none());
-        let flushed = dec.flush().unwrap();
-        assert_eq!(flushed.len(), 1);
-        assert_eq!(flushed[0].frame.frame_id, "f-0");
-        assert_eq!(flushed[0].frame.image.pixels, ref_rgb);
+        let pixels = dec.decode(&aus[0], true).unwrap();
+        assert_eq!(pixels, ref_rgb);
     }
 
     #[test]
-    fn persistent_h264_pipe_rejects_missing_sps_pps() {
+    fn libavcodec_h264_rejects_missing_sps_pps() {
         let mut dec = H264StreamDecoder::new(64, 64, None).unwrap();
         let fake_slice = [0u8, 0, 0, 1, 0x41, 0x9A];
-        let err = dec
-            .push_packet(test_meta(0), &fake_slice, false)
-            .unwrap_err();
+        let err = dec.decode(&fake_slice, false).unwrap_err();
         assert!(matches!(err, FrameSourceError::DecodeFailed(_)));
     }
 }
