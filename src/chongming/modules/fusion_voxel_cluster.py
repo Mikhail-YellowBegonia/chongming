@@ -17,12 +17,11 @@ from chongming.modules.fusion_geometry import (
     _STATION_SCORE,
     _event_id,
     _exposure_span,
-    _line_fit,
     _reference_time,
 )
 from chongming.modules.fusion_motion import (
     alignment_reference,
-    midpoint_span,
+    midpoint,
     validate_policy,
     validate_predictions,
 )
@@ -106,8 +105,8 @@ class VoxelClusterAssociationModule(ModuleShell):
             if self.merge_distance_m is None
             else self.merge_distance_m
         )
-        # Precompute per-ray (origin, unit_dir, P = I - d d^T, q = P @ o) once per window
-        # for fast 3x3 closed-form coarse intersection when velocity is None.
+        # Precompute per-ray (origin, unit_dir, P = I - d d^T, q = P @ o, t_mid_ns) once per window
+        # for fast 3x3 closed-form coarse intersection (both static and velocity-aligned).
         ray_geom: dict[
             m.EventId,
             tuple[
@@ -126,9 +125,13 @@ class VoxelClusterAssociationModule(ModuleShell):
                 float,
                 float,
                 float,  # q0, q1, q2
+                int,  # t_mid_ns
             ],
         ] = {}
+        usable_eids: set[m.EventId] = set()
         for eid, ray in rays.items():
+            if self.weights.weight(ray).weight_scale > 0:
+                usable_eids.add(eid)
             ox, oy, oz = (float(v) for v in ray.event.ray_origin_enu_m)
             dx, dy, dz = (float(v) for v in ray.event.ray_direction_enu_unit)
             inv_n = 1.0 / math.sqrt(dx * dx + dy * dy + dz * dz)
@@ -144,7 +147,40 @@ class VoxelClusterAssociationModule(ModuleShell):
             q0 = p00 * ox + p01 * oy + p02 * oz
             q1 = p01 * ox + p11 * oy + p12 * oz
             q2 = p02 * ox + p12 * oy + p22 * oz
-            ray_geom[eid] = (ox, oy, oz, dx, dy, dz, p00, p01, p02, p11, p12, p22, q0, q1, q2)
+            ray_geom[eid] = (
+                ox,
+                oy,
+                oz,
+                dx,
+                dy,
+                dz,
+                p00,
+                p01,
+                p02,
+                p11,
+                p12,
+                p22,
+                q0,
+                q1,
+                q2,
+                midpoint(ray),
+            )
+
+        valid_preds = (
+            tuple(
+                item
+                for item in sorted(predictions, key=lambda item: item.track_id)
+                if item.conditional_state_covariance_enu is not None
+                and window.key.start_ns <= item.reference_time_ns < window.key.end_ns
+            )
+            if self.motion_policy.motion_alignment_model is f.MotionAlignmentModel.TRACK_PREDICTION
+            else ()
+        )
+        max_unaligned = self.motion_policy.maximum_unaligned_span_ns
+        temporal_gate = self.policy.temporal_gate_ns
+        min_x, min_y, min_z = float(min_enu[0]), float(min_enu[1]), float(min_enu[2])
+        max_x, max_y, max_z = float(max_enu[0]), float(max_enu[1]), float(max_enu[2])
+        step_x, step_y, step_z = float(step_enu[0]), float(step_enu[1]), float(step_enu[2])
 
         examined: set[tuple[tuple[m.EventId, ...], m.TrackId | None]] = set()
         # target_voxel -> (rank_tuple, max_residual_m, group, coarse_position_enu)
@@ -176,54 +212,46 @@ class VoxelClusterAssociationModule(ModuleShell):
                     for ids in product(
                         *(sorted(set(item.alternative_ray_event_ids)) for item in stations)
                     ):
-                        chosen = tuple(rays[event_id] for event_id in ids)
-                        if any(self.weights.weight(ray).weight_scale <= 0 for ray in chosen):
+                        if any(eid not in usable_eids for eid in ids):
                             continue
-                        spread = midpoint_span(chosen)
+                        t_mids = [ray_geom[eid][15] for eid in ids]
+                        t_min = min(t_mids)
+                        t_max = max(t_mids)
+                        spread = t_max - t_min
+                        if spread > temporal_gate:
+                            continue
                         modes: list[f.TrackPrediction | None] = []
-                        if candidate.origin is f.CandidateOrigin.UNGUIDED_SEARCH:
-                            modes.append(None)
                         if (
-                            spread
-                            and self.motion_policy.motion_alignment_model
-                            is f.MotionAlignmentModel.TRACK_PREDICTION
+                            candidate.origin is f.CandidateOrigin.UNGUIDED_SEARCH
+                            and spread <= max_unaligned
                         ):
-                            modes.extend(
-                                item
-                                for item in sorted(predictions, key=lambda item: item.track_id)
-                                if item.conditional_state_covariance_enu is not None
-                                and window.key.start_ns
-                                <= item.reference_time_ns
-                                < window.key.end_ns
-                                and item.valid_until_ns > alignment_reference(chosen)
-                                and (
+                            modes.append(None)
+                        elif spread > max_unaligned and valid_preds:
+                            for item in valid_preds:
+                                if item.valid_until_ns > t_min and (
                                     candidate.prior_track_id is None
                                     or candidate.prior_track_id == item.track_id
-                                )
-                            )
+                                ):
+                                    modes.append(item)
                         for prior in modes:
                             key = (ids, None if prior is None else prior.track_id)
                             if key in examined:
                                 continue
                             examined.add(key)
-                            if (
-                                prior is None
-                                and spread > self.motion_policy.maximum_unaligned_span_ns
-                            ):
-                                continue
-                            reference = (
-                                _reference_time(chosen)
-                                if prior is None
-                                else alignment_reference(chosen)
+                            reference = (t_min + t_max) // 2 if prior is None else t_min
+                            fitted, max_res = self._fast_linear_gate(
+                                ids,
+                                ray_geom,
+                                search,
+                                min_x,
+                                min_y,
+                                min_z,
+                                max_x,
+                                max_y,
+                                max_z,
+                                reference,
+                                None if prior is None else prior.velocity_enu_mps,
                             )
-                            if prior is None:
-                                fitted, max_res = self._fast_static_linear_gate(
-                                    ids, chosen, ray_geom, search, min_enu, max_enu
-                                )
-                            else:
-                                fitted, max_res = self._coarse_linear_gate(
-                                    chosen, search, reference, prior.velocity_enu_mps
-                                )
                             if fitted is None:
                                 continue
 
@@ -231,29 +259,31 @@ class VoxelClusterAssociationModule(ModuleShell):
                             prior_bonus = 0
                             if prior is not None:
                                 dt = (reference - prior.reference_time_ns) / 1e9
-                                pred_pos = np.asarray(prior.position_enu_m) + dt * np.asarray(
-                                    prior.velocity_enu_mps
-                                )
-                                dist = float(np.linalg.norm(fitted - pred_pos))
+                                px, py, pz = prior.position_enu_m
+                                vx, vy, vz = prior.velocity_enu_mps
+                                ddx = float(fitted[0]) - (px + dt * vx)
+                                ddy = float(fitted[1]) - (py + dt * vy)
+                                ddz = float(fitted[2]) - (pz + dt * vz)
                                 if (
-                                    dist > self.policy.prediction_spatial_gate_m
-                                    or prior.valid_until_ns <= reference
-                                    or not (
-                                        window.key.start_ns
-                                        <= prior.reference_time_ns
-                                        < window.key.end_ns
-                                    )
+                                    ddx * ddx + ddy * ddy + ddz * ddz
+                                    > self.policy.prediction_spatial_gate_m**2
                                 ):
                                     continue
                                 matched_prior_id = prior.track_id
                                 prior_bonus = 1
 
+                            chosen = tuple(rays[event_id] for event_id in ids)
+                            ref_exact = (
+                                _reference_time(chosen)
+                                if prior is None
+                                else alignment_reference(chosen)
+                            )
                             group = f.AssociatedRayGroup(
                                 hypothesis_id="voxel-cluster/"
                                 + hashlib.sha256(repr(key).encode()).hexdigest(),
                                 candidate_id=candidate.candidate_id,
                                 window=window.key,
-                                reference_time_ns=reference,
+                                reference_time_ns=ref_exact,
                                 support_exposure_span_ns=_exposure_span(chosen),
                                 supporting_ray_event_ids=ids,
                                 supporting_station_ids=tuple(event_id[0] for event_id in ids),
@@ -265,15 +295,9 @@ class VoxelClusterAssociationModule(ModuleShell):
                                 score_definition=_STATION_SCORE,
                             )
                             vox = (
-                                math.floor(
-                                    (float(fitted[0]) - float(min_enu[0])) / float(step_enu[0])
-                                ),
-                                math.floor(
-                                    (float(fitted[1]) - float(min_enu[1])) / float(step_enu[1])
-                                ),
-                                math.floor(
-                                    (float(fitted[2]) - float(min_enu[2])) / float(step_enu[2])
-                                ),
+                                math.floor((float(fitted[0]) - min_x) / step_x),
+                                math.floor((float(fitted[1]) - min_y) / step_y),
+                                math.floor((float(fitted[2]) - min_z) / step_z),
                             )
                             rank = (count, prior_bonus)
                             prev = voxel_winners.get(vox)
@@ -329,10 +353,9 @@ class VoxelClusterAssociationModule(ModuleShell):
             status=status,
         )
 
-    def _fast_static_linear_gate(
+    def _fast_linear_gate(
         self,
         ids: tuple[m.EventId, ...],
-        rays: tuple[f.AdmittedRay, ...],
         ray_geom: dict[
             m.EventId,
             tuple[
@@ -351,27 +374,50 @@ class VoxelClusterAssociationModule(ModuleShell):
                 float,
                 float,
                 float,
+                int,
             ],
         ],
         search: m.VoxelSearchSpec,
-        min_enu: NDArray[np.float64],
-        max_enu: NDArray[np.float64],
+        min_x: float,
+        min_y: float,
+        min_z: float,
+        max_x: float,
+        max_y: float,
+        max_z: float,
+        reference_ns: int,
+        velocity: m.Vec3 | None,
     ) -> tuple[NDArray[np.float64] | None, float]:
-        if midpoint_span(rays) > self.policy.temporal_gate_ns:
-            return None, 0.0
         a00 = a01 = a02 = a11 = a12 = a22 = 0.0
         b0 = b1 = b2 = 0.0
-        for eid in ids:
-            _, _, _, _, _, _, p00, p01, p02, p11, p12, p22, q0, q1, q2 = ray_geom[eid]
-            a00 += p00
-            a01 += p01
-            a02 += p02
-            a11 += p11
-            a12 += p12
-            a22 += p22
-            b0 += q0
-            b1 += q1
-            b2 += q2
+        if velocity is None:
+            for eid in ids:
+                _, _, _, _, _, _, p00, p01, p02, p11, p12, p22, q0, q1, q2, _ = ray_geom[eid]
+                a00 += p00
+                a01 += p01
+                a02 += p02
+                a11 += p11
+                a12 += p12
+                a22 += p22
+                b0 += q0
+                b1 += q1
+                b2 += q2
+        else:
+            vx_m, vy_m, vz_m = float(velocity[0]), float(velocity[1]), float(velocity[2])
+            for eid in ids:
+                ox, oy, oz, _, _, _, p00, p01, p02, p11, p12, p22, _, _, _, t_mid = ray_geom[eid]
+                dt = (reference_ns - t_mid) * 1e-9
+                oxs = ox + dt * vx_m
+                oys = oy + dt * vy_m
+                ozs = oz + dt * vz_m
+                a00 += p00
+                a01 += p01
+                a02 += p02
+                a11 += p11
+                a12 += p12
+                a22 += p22
+                b0 += p00 * oxs + p01 * oys + p02 * ozs
+                b1 += p01 * oxs + p11 * oys + p12 * ozs
+                b2 += p02 * oxs + p12 * oys + p22 * ozs
         # Cofactors of symmetric 3x3 matrix A.
         c00 = a11 * a22 - a12 * a12
         c01 = a02 * a12 - a01 * a22
@@ -388,70 +434,53 @@ class VoxelClusterAssociationModule(ModuleShell):
         fy = (c01 * b0 + c11 * b1 + c12 * b2) * inv_det
         fz = (c02 * b0 + c12 * b1 + c22 * b2) * inv_det
         if (
-            fx < float(min_enu[0]) - 1e-6
-            or fx > float(max_enu[0]) + 1e-6
-            or fy < float(min_enu[1]) - 1e-6
-            or fy > float(max_enu[1]) + 1e-6
-            or fz < float(min_enu[2]) - 1e-6
-            or fz > float(max_enu[2]) + 1e-6
+            fx < min_x - 1e-6
+            or fx > max_x + 1e-6
+            or fy < min_y - 1e-6
+            or fy > max_y + 1e-6
+            or fz < min_z - 1e-6
+            or fz > max_z + 1e-6
         ):
             return None, 0.0
         gate_sq = self.policy.spatial_gate_m * self.policy.spatial_gate_m
         fwd = search.forward_range_m
         max_res_sq = 0.0
-        for eid in ids:
-            ox, oy, oz, dx, dy, dz, _, _, _, _, _, _, _, _, _ = ray_geom[eid]
-            vx = fx - ox
-            vy = fy - oy
-            vz = fz - oz
-            depth = vx * dx + vy * dy + vz * dz
-            if depth < -1e-6:
-                return None, 0.0
-            if fwd is not None and (depth < fwd[0] - 1e-6 or depth > fwd[1] + 1e-6):
-                return None, 0.0
-            rx = vx - depth * dx
-            ry = vy - depth * dy
-            rz = vz - depth * dz
-            res_sq = rx * rx + ry * ry + rz * rz
-            if res_sq > gate_sq:
-                return None, 0.0
-            max_res_sq = max(max_res_sq, res_sq)
+        if velocity is None:
+            for eid in ids:
+                ox, oy, oz, dx, dy, dz, _, _, _, _, _, _, _, _, _, _ = ray_geom[eid]
+                vx = fx - ox
+                vy = fy - oy
+                vz = fz - oz
+                depth = vx * dx + vy * dy + vz * dz
+                if depth < -1e-6:
+                    return None, 0.0
+                if fwd is not None and (depth < fwd[0] - 1e-6 or depth > fwd[1] + 1e-6):
+                    return None, 0.0
+                rx = vx - depth * dx
+                ry = vy - depth * dy
+                rz = vz - depth * dz
+                res_sq = rx * rx + ry * ry + rz * rz
+                if res_sq > gate_sq:
+                    return None, 0.0
+                max_res_sq = max(max_res_sq, res_sq)
+        else:
+            vx_m, vy_m, vz_m = float(velocity[0]), float(velocity[1]), float(velocity[2])
+            for eid in ids:
+                ox, oy, oz, dx, dy, dz, _, _, _, _, _, _, _, _, _, t_mid = ray_geom[eid]
+                dt = (reference_ns - t_mid) * 1e-9
+                vx = fx - (ox + dt * vx_m)
+                vy = fy - (oy + dt * vy_m)
+                vz = fz - (oz + dt * vz_m)
+                depth = vx * dx + vy * dy + vz * dz
+                if depth < -1e-6:
+                    return None, 0.0
+                if fwd is not None and (depth < fwd[0] - 1e-6 or depth > fwd[1] + 1e-6):
+                    return None, 0.0
+                rx = vx - depth * dx
+                ry = vy - depth * dy
+                rz = vz - depth * dz
+                res_sq = rx * rx + ry * ry + rz * rz
+                if res_sq > gate_sq:
+                    return None, 0.0
+                max_res_sq = max(max_res_sq, res_sq)
         return np.array((fx, fy, fz), dtype=np.float64), math.sqrt(max_res_sq)
-
-    def _coarse_linear_gate(
-        self,
-        rays: tuple[f.AdmittedRay, ...],
-        search: m.VoxelSearchSpec,
-        reference_ns: int,
-        velocity: m.Vec3 | None,
-    ) -> tuple[NDArray[np.float64] | None, float]:
-        if midpoint_span(rays) > self.policy.temporal_gate_ns:
-            return None, 0.0
-        try:
-            fitted, residuals, depths, rank, singular = _line_fit(
-                rays, reference_ns=reference_ns, velocity=velocity
-            )
-        except np.linalg.LinAlgError:
-            return None, 0.0
-        if rank < 3:
-            return None, 0.0
-        max_res = float(residuals.max())
-        if max_res > self.policy.spatial_gate_m:
-            return None, 0.0
-        scale = max(
-            1.0,
-            *(abs(value) for ray in rays for value in ray.event.ray_origin_enu_m),
-            *(abs(value) for value in fitted),
-        )
-        roundoff = 32 * np.finfo(np.float64).eps * scale * singular[0] / singular[-1]
-        outside = (
-            np.any(fitted < np.asarray(search.min_enu_m) - roundoff)
-            or np.any(fitted > np.asarray(search.max_enu_m) + roundoff)
-            or np.any(depths < -roundoff)
-        )
-        if search.forward_range_m is not None:
-            near, far = search.forward_range_m
-            outside |= np.any(depths < near - roundoff) or np.any(depths > far + roundoff)
-        if outside:
-            return None, 0.0
-        return fitted, max_res
