@@ -95,8 +95,8 @@ def reference_policy(
         association=f.AssociationPolicy(
             minimum_independent_stations=2,
             temporal_gate_ns=window_width_ns,
-            spatial_gate_m=10,
-            ambiguity_score_margin=0.1,
+            spatial_gate_m=1.0,
+            ambiguity_score_margin=0.0,
             prediction_spatial_gate_m=2,
             maximum_hypotheses=4096,
             maximum_search_nodes=20000,

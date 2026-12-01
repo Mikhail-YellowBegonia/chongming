@@ -398,6 +398,10 @@ class CrossStationAssociationModule(ModuleShell):
             return f.AssociationConflictReason.SPATIAL_GATE_FAILED, None, 0.0
         if rank < 3:
             return f.AssociationConflictReason.DEGENERATE_GEOMETRY, None, 0.0
+        # Unweighted LS minimizes sum(r_i^2), so RMS(r_LS) <= max_i r_i(p) for every p in R^3.
+        # Rejecting RMS > spatial_gate_m before iterative GLS is mathematically exact.
+        if float(np.sqrt(np.mean(residuals * residuals))) > self.policy.spatial_gate_m:
+            return f.AssociationConflictReason.SPATIAL_GATE_FAILED, None, 0.0
         if any(
             np.any(ray.event.uncertainty.independent_angular_covariance_rad2)
             or np.any(ray.event.uncertainty.independent_origin_covariance_m2)
