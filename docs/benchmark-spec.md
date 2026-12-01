@@ -4,19 +4,21 @@ This document defines the reproducible benchmark protocol for comparing Chongmin
 
 ## 1. Modular Abstraction: Planar and Spatial
 
-Every evaluated pipeline is decomposed into two stages so baselines can be compared end-to-end or via half-swap ablations:
+Every evaluated pipeline is decomposed into two stages so baselines can be compared in **four modes**:
 
-- **Planar (2D, formerly Edge)**: per-camera detection and optional 2D tracking, producing 2D observations (and rays via identical camera intrinsics/extrinsics).
-- **Spatial (3D, formerly Center)**: cross-camera association, 3D localization, and 3D temporal continuity filtering.
+- **Planar-Only (2D)**: per-camera image detection and optional 2D tracking scored directly against 2D ground truth (`px` / normalized `d_eff`). Unlocks single-camera public small-object UAV datasets (no multi-camera calibration or 3D truth required) and direct comparison against YOLO, MOG2, KNN, and ViBe.
+- **Spatial-Only (3D)**: cross-camera association, 3D localization, and 3D temporal tracking evaluated on frozen, identical 2D observation/ray streams (from recorded Edge rays, frozen YOLOv5 detections, or synthetic noisy rays). Isolates 3D algorithm quality, scaling, and latency from 2D detector differences.
+- **Half-Swap Ablation**: swap only Planar (e.g., `YOLOv5` / `MOG2` + `Spatial = Chongming`) or only Spatial (e.g., `Planar = Chongming` + Epipolar/DLT/BA) on the same multi-camera `Test Scene`.
+- **End-to-End**: full `Planar -> Spatial` replay on a calibrated multi-camera `Test Scene`.
 
 Example comparison matrix:
 
-| Configuration           | Planar (2D)                                       | Spatial (3D)                          | Purpose                                |
-| :---------------------- | :------------------------------------------------ | :------------------------------------ | :------------------------------------- |
-| Full Chongming          | Rust `frame-difference-occupancy-v1`              | `VoxelCluster` + `TemporalContinuity` | End-to-end reference                   |
-| Planar swap (classical) | OpenCV `MOG2` / `KNN` / `ViBe`                    | `VoxelCluster` + `TemporalContinuity` | Classical 2D detector comparison       |
-| Planar swap (neural)    | `YOLOv5` (`dl_data` control) / `YOLOX` / `YOLO11` | `VoxelCluster` + `TemporalContinuity` | Neural vs motion 2D comparison         |
-| Spatial swap            | Rust `frame-difference-occupancy-v1`              | Epipolar + Hungarian + DLT/BA         | 3D association/localization comparison |
+| Mode               | Planar (2D)                                | Spatial (3D)                             | Purpose                                                   |
+| :----------------- | :----------------------------------------- | :--------------------------------------- | :-------------------------------------------------------- |
+| Planar-Only        | `Ours` / `MOG2` / `KNN` / `YOLO`           | —                                        | 2D recall, FP, latency, and small-target (`d_eff`) limits |
+| Spatial-Only       | Frozen rays (e.g., `dl_data` or synthetic) | `VoxelCluster+Continuity` / Epipolar+DLT | 3D association, ghost rejection, and multi-target scaling |
+| Half-Swap (Planar) | `YOLOv5` / `MOG2` / `YOLOX`                | `VoxelCluster` + `TemporalContinuity`    | Controlled Planar impact on 3D metrics                    |
+| End-to-End         | Rust `frame-difference-occupancy-v1`       | `VoxelCluster` + `TemporalContinuity`    | Full-system deployment reference                          |
 
 To prevent weighting bias across Planar swaps, all Planar detectors pass a uniform 2D pixel uncertainty (`sigma_px`) into Spatial unless a detector natively outputs calibrated covariance.
 
@@ -38,7 +40,11 @@ Current benchmarks use a single **Apple M4** host (unified CPU, GPU, and Neural 
 ### 3.2 Precision and Error Distribution
 
 - **Unmodified precision**: always report raw `TP / (TP + FP)` over all emitted outputs (see [algorithm-evaluation.md](algorithm-evaluation.md)).
-- **Open-set vs closed-set disclosure**: class-agnostic motion detectors (frame-difference, MOG2, KNN, ViBe) detect unlabelled moving physical objects (for example, human pilots), whereas drone-trained neural detectors filter non-drone classes. Report FP distance buckets (`< 0.5 m` duplicates, `0.5–1.0 m` near-miss, `> 1.0 m` distant) and separate known unlabelled-object regions only in external analysis notes.
+- **Domain / Class Prior disclosure**: every evaluated method must declare its supervision regime (`in-domain trained`, `out-of-domain pretrained`, or `zero-shot / class-agnostic`). Class-agnostic motion detectors (frame-difference, MOG2, KNN, ViBe) detect unlabelled moving physical objects (for example, human pilots or birds), whereas closed-set drone detectors filter non-drone classes.
+- **FP attribution hints**: always report FP distance buckets alongside raw precision so readers can distinguish duplicate detections, localization near-misses, and distant false alarms:
+  - Spatial (3D): `< 0.5 m` (duplicates), `0.5–1.0 m` (near-miss), `> 1.0 m` (distant: unlabelled physical actors or cross-station ghosts).
+  - Planar (2D): `< gate_px` (duplicates), `1–2x gate_px` (near-miss / fragmented blob), `> 2x gate_px` (distant: unlabelled moving objects or background clutter).
+  - Separate known unlabelled-object regions only in external analysis notes, never by modifying scorer precision.
 - **3D localization error distribution**: report `p50`, `p90`, `p95`, `p99`, and `max` Euclidean 3D error on matched `TP`s, plus per-axis ENU mean and standard deviation to expose systematic calibration/marker offsets.
 
 ### 3.3 Compute Audit
