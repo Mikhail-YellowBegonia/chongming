@@ -26,6 +26,7 @@ from chongming.vision.motion import FrameDiffConfig, FrameDifferenceStage
 from chongming.vision.occupancy import OccupancyConfig, OccupancyFilterStage
 from chongming.vision.pipeline import Blob, PipelineContext, process_stages
 from chongming.vision.preprocess import PreprocessConfig, PreprocessStage
+from chongming.vision.stabilization import StabilizationConfig, StabilizationStage
 from chongming.vision.tracking import TrackingConfig, TrackingStage
 from chongming.vision.vibe import VibeConfig, VibeStage
 
@@ -78,6 +79,16 @@ def validate_workbench_detection(policy: d.FrameDifferencePolicy) -> None:
         raise ValueError("unsupported workbench detector")
     if type(policy.apply_occupancy) is not bool:
         raise ValueError("apply_occupancy must be boolean")
+    if type(policy.apply_stabilization) is not bool:
+        raise ValueError("apply_stabilization must be boolean")
+    if type(policy.stabilization_padding_px) is not int or policy.stabilization_padding_px < 0:
+        raise ValueError("stabilization_padding_px must be a non-negative integer")
+    if (
+        isinstance(policy.stabilization_deadband_px, bool)
+        or not math.isfinite(policy.stabilization_deadband_px)
+        or policy.stabilization_deadband_px < 0
+    ):
+        raise ValueError("stabilization_deadband_px must be finite and non-negative")
     if policy.mode == "mog2":
         mog2_config(policy)
     if policy.mode in ("knn", "knn_fd"):
@@ -189,6 +200,19 @@ class WorkbenchMotionModule(ModuleShell):
         self.policy = policy
         self.stages = [
             PreprocessStage(PreprocessConfig(downsample_factor=policy.downsample_factor)),
+            *(
+                (
+                    StabilizationStage(
+                        StabilizationConfig(
+                            enabled=True,
+                            padding_px=policy.stabilization_padding_px,
+                            deadband_px=policy.stabilization_deadband_px,
+                        )
+                    ),
+                )
+                if policy.apply_stabilization
+                else ()
+            ),
             VibeStage(vibe_config(policy))
             if policy.mode == "vibe"
             else MOG2Stage(mog2_config(policy))
