@@ -17,9 +17,11 @@ Test Scene (public datasets or virtual) or live cameras
 
 The repository is organized into three layers:
 
-1. **Core Pipeline**: `src/chongming/`, `src/chongming_proto/`, `proto/`, `crates/edge/`, `crates/vswitch/`, and operational tools in `scripts/`.
+1. **Core Pipeline**: `crates/edge/`, `crates/center/`, `crates/vswitch/` (active Rust production runtime), `proto/`, `src/chongming_proto/`, operational tools in `scripts/`, and `src/chongming/` (frozen Python reference implementation).
 2. **Open Benchmark**: [benchmarks/](benchmarks/README.md) (`benchmark_suite.py`, `spatial_baselines/`, `importers/`) and `src/chongming_scorer/` (`chongming-scorer`).
 3. **Virtual Scene Producer (Optional / Legacy)**: [sim/](sim/README.md) (`godot_producer/`, `scenarios/`, `pack_local_asset.py`).
+
+> **Python reference pipeline status**: The Python online Edge and Center implementations (`src/chongming/`) are retired from the active production track and are no longer maintained for production performance, but are kept in-tree as readable reference code and for cross-language parity tests against `crates/edge` and `crates/center`.
 
 Virtual scene truth and sensor rendering live in `sim/godot_producer/` and `Test Scene` packages. Online algorithm packages (`chongming`, `chongming-edge`, `chongming-center-bus`) consume ordinary frames, policies, and online events without importing truth schemas.
 
