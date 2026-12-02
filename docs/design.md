@@ -4,6 +4,8 @@
 
 Chongming is a research system for detecting, locating, and tracking small airborne targets with fixed daylight camera stations. Online algorithms (`Edge` and `Center`) run in standalone processes over a binary Protobuf bus (`V-Switch`), completely decoupled from scene generation, truth storage, and evaluation.
 
+The active production runtime is implemented in Rust (`crates/vswitch`, `crates/edge`, `crates/center`). The original Python online pipeline (`src/chongming/`) is retired from the production track and no longer maintained for production performance, but is retained in-tree as a readable reference implementation and differential parity oracle.
+
 ## Architecture and ownership
 
 ```text
@@ -69,6 +71,7 @@ Workspace components outside `src/` are grouped into the three repository layers
 | ------------------------- | ----- | ----------------------------------------------------------------------------------- |
 | `crates/vswitch/`         | Core  | Rust `V-Switch` library and CLI binary                                              |
 | `crates/edge/`            | Core  | Rust `Edge` library and CLI binary (`online.proto` / `common.proto` only)           |
+| `crates/center/`          | Core  | Rust `Center` fusion hot-path library (`epipolar`, `geometry`, `tracking`) and CLI  |
 | `proto/`                  | Core  | Source `.proto` schemas for `common`, `online`, and `truth`                         |
 | `scripts/`                | Core  | Operational, build, calibration, recording, and release packaging tools             |
 | `benchmarks/`             | Bench | 5-axis benchmark harness (`benchmark_suite.py`), `spatial_baselines/`, `importers/` |
