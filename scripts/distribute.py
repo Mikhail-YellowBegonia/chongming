@@ -194,7 +194,7 @@ def bundle_contents(
     contents = {
         name: data
         for name, data in sources.items()
-        if name.endswith(".md") or name.startswith("scenarios/") or name == "COPYING"
+        if name.endswith(".md") or name.startswith("sim/scenarios/") or name == "COPYING"
     }
     for key in ("sdist", "wheel", "requirements"):
         contents[paths[key].name] = paths[key].read_bytes()
@@ -292,7 +292,15 @@ def check_contents(directory: Path, version: str) -> dict[str, bytes]:
     root = f"chongming-{version}"
     sources = read_tar(paths["sdist"], root)
     require_files(sources, REQUIRED_SOURCE, "sdist")
-    for prefix in ("tests/", "scripts/", "docs/", "scenarios/", "godot_producer/", "crates/"):
+    for prefix in (
+        "tests/",
+        "scripts/",
+        "docs/",
+        "benchmarks/",
+        "sim/scenarios/",
+        "sim/godot_producer/",
+        "crates/",
+    ):
         if not any(name.startswith(prefix) for name in sources):
             raise ValueError(f"sdist is missing {prefix}")
     check_wheel(sources, read_wheel(paths["wheel"]), version)
@@ -357,7 +365,7 @@ def check(directory: Path, version: str, stage: str, render: bool) -> None:
             "--wheel",
             str(paths["wheel"]),
             "--scenarios",
-            str(release / f"chongming-{version}" / "scenarios"),
+            str(release / f"chongming-{version}" / "sim" / "scenarios"),
         ]
         if render:
             command.append("--render")

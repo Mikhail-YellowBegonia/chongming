@@ -117,7 +117,9 @@ class WorkbenchExportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "source.json"
-            document = json.loads(Path("scenarios/policies/hannover_vision_start.json").read_text())
+            document = json.loads(
+                Path("sim/scenarios/policies/hannover_vision_start.json").read_text()
+            )
             source.write_text(json.dumps(document))
             workbench = InteractivePipeline.__new__(InteractivePipeline)
             workbench.export_template = source

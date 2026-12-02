@@ -8,11 +8,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from benchmarks.importers.convert_legacy_recording import convert_run_output, convert_test_scene
 from chongming.contracts.json_codec import _encode
 from chongming.contracts.json_codec import dump_json as _json
 from chongming_scorer.cli import main as scorer_main
 from chongming_scorer.storage import RunOutputPackage, TestScenePackage
-from scripts.convert_legacy_recording import convert_run_output, convert_test_scene
 from tests.test_center_process import _station_config_and_aux
 
 

@@ -25,7 +25,7 @@ class SpatialCandidate:
 
 
 class SpatialWindowTracker(Protocol):
-    """Causal per-window interface plugged into scripts/benchmark_suite.py."""
+    """Causal per-window interface plugged into benchmarks/benchmark_suite.py."""
 
     def __init__(self, stations: tuple[StationConfig, ...]) -> None: ...
 

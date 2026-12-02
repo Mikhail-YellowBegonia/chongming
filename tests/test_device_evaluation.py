@@ -31,7 +31,7 @@ from chongming_scorer.storage import (
 )
 from tests.test_detection import frame
 
-PROFILE = Path(__file__).resolve().parents[1] / "scenarios/policies/hannover_vision_start.json"
+PROFILE = Path(__file__).resolve().parents[1] / "sim/scenarios/policies/hannover_vision_start.json"
 
 
 def policies() -> ImagePolicy:
@@ -147,7 +147,7 @@ class WorkbenchDeviceTests(unittest.TestCase):
     def test_bundled_policy_profiles_decode_and_construct_workbench_modules(self) -> None:
         from chongming.modules.workbench_device import WorkbenchMotionModule
 
-        policies_dir = Path(__file__).resolve().parents[1] / "scenarios" / "policies"
+        policies_dir = Path(__file__).resolve().parents[1] / "sim" / "scenarios" / "policies"
         for policy_path in sorted(policies_dir.glob("*.json")):
             with self.subTest(policy=policy_path.name):
                 decoded = _decode(json.loads(policy_path.read_text()), dict[str, ImagePolicy])

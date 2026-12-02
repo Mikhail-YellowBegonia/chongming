@@ -1,6 +1,6 @@
 # Wire Protocol and Storage Specification (Issue #49)
 
-> Status: Implemented across `chongming_proto`, `chongming_scorer`, `crates/vswitch`, `chongming.bus`, `godot_producer`, and passive Godot Viewer (`src/chongming/rendering/godot`).
+> Status: Implemented across `chongming_proto`, `chongming_scorer`, `crates/vswitch`, `chongming.bus`, `sim/godot_producer`, and passive Godot Viewer (`src/chongming/rendering/godot`).
 
 ## Scope
 

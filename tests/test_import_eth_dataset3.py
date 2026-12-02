@@ -9,13 +9,13 @@ import unittest
 from itertools import pairwise
 from pathlib import Path
 
-from chongming_scorer.storage import TestScenePackage
-from scripts.import_eth_dataset3 import (
+from benchmarks.importers.import_eth_dataset3 import (
     import_eth_dataset3,
     load_eth_calibration,
     load_eth_detections,
     load_eth_rtk,
 )
+from chongming_scorer.storage import TestScenePackage
 
 
 def _find_ffmpeg() -> str | None:

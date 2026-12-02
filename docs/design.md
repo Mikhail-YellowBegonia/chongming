@@ -7,7 +7,7 @@ Chongming is a research system for detecting, locating, and tracking small airbo
 ## Architecture and ownership
 
 ```text
-Godot Producer (godot_producer/)
+Godot Producer (sim/godot_producer/)
   |-- FramedVideoPacket (RAW RGB8) + BusMessage (StationConfig, virtual rays)
   |-- TruthFrame + StationTargetProjection (64-bit)
   v
@@ -63,14 +63,18 @@ Within `src/chongming/`, module responsibilities are:
 | `voxel_diagnostics.py` | Opt-in raw voxel vote snapshot capture                              |
 | `vision/`              | Separate frame-difference workbench and tuning tools                |
 
-External components live in workspace directories alongside `src/`:
+Workspace components outside `src/` are grouped into the three repository layers:
 
-| Path              | Responsibility                                                            |
-| ----------------- | ------------------------------------------------------------------------- |
-| `godot_producer/` | Decoupled Godot 4.7.2 virtual scene generator and `V-Switch` record peer  |
-| `crates/vswitch/` | Rust `V-Switch` library and CLI binary                                    |
-| `crates/edge/`    | Rust `Edge` library and CLI binary (`online.proto` / `common.proto` only) |
-| `proto/`          | Source `.proto` schemas for `common`, `online`, and `truth`               |
+| Path                      | Layer | Responsibility                                                                      |
+| ------------------------- | ----- | ----------------------------------------------------------------------------------- |
+| `crates/vswitch/`         | Core  | Rust `V-Switch` library and CLI binary                                              |
+| `crates/edge/`            | Core  | Rust `Edge` library and CLI binary (`online.proto` / `common.proto` only)           |
+| `proto/`                  | Core  | Source `.proto` schemas for `common`, `online`, and `truth`                         |
+| `scripts/`                | Core  | Operational, build, calibration, recording, and release packaging tools             |
+| `benchmarks/`             | Bench | 5-axis benchmark harness (`benchmark_suite.py`), `spatial_baselines/`, `importers/` |
+| `sim/godot_producer/`     | Sim   | Optional/legacy Godot 4.7.2 virtual scene generator and `V-Switch` record peer      |
+| `sim/scenarios/`          | Sim   | Optional/legacy scenario configs, synthetic map fixtures, and policy profiles       |
+| `sim/pack_local_asset.py` | Sim   | Deterministic `.tar.gz` archive packer for external test assets                     |
 
 Construction does not start business work. `ModuleShell` separates lifecycle state from implementation status (`DirectGeometryCandidateModule` remains an explicit unimplemented stub whose method raises `NotImplementedError`).
 
@@ -93,9 +97,9 @@ An event ID is `(station_id, station_session_id, sequence_no)`. All device event
 
 `test_architecture.py` statically and dynamically enforces that `chongming` (especially `chongming.bus` and `chongming.vision`) never imports `chongming_proto.truth` or `chongming_scorer`, and that `chongming_scorer` never imports `chongming`.
 
-## Scene generation (`godot_producer/`)
+## Scene generation (`sim/godot_producer/`)
 
-Scene scripts inherit `ProducerSceneContract` (`godot_producer/core/scene_contract.gd`), such as `airspace_base_scene.gd`, `clean_range.tscn`, and `scenic_ridge.tscn`:
+Scene scripts inherit `ProducerSceneContract` (`sim/godot_producer/core/scene_contract.gd`), such as `airspace_base_scene.gd`, `clean_range.tscn`, and `scenic_ridge.tscn`:
 
 - Kinematics, virtual rays (`event-v1` / `tangent_gaussian_v1`), and `TruthFrame` projections are computed in 64-bit `float64` (`PackedFloat64Array`) before setting 32-bit `Node3D` transforms for rendering.
 - Known visibility uses Godot 3D physics raycasts against terrain/blocker colliders toward target reference points. Objects behind the target do not block the sight segment.

@@ -773,7 +773,7 @@ def main(argv: list[str] | None = None) -> None:
     scene_cmd = sub.add_parser("test-scene", help="Convert a legacy recording into a Test Scene")
     scene_cmd.add_argument("--recording", required=True, type=Path)
     scene_cmd.add_argument("--output", required=True, type=Path)
-    scene_cmd.add_argument("--asset-root", type=Path, default=Path("scenarios"))
+    scene_cmd.add_argument("--asset-root", type=Path, default=Path("sim/scenarios"))
     scene_cmd.add_argument("--link-video", action="store_true")
 
     run_cmd = sub.add_parser("run-output", help="Convert legacy outputs into a Run Output")

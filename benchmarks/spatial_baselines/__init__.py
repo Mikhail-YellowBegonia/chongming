@@ -1,4 +1,4 @@
-"""Drop-in Spatial (3D) competitor baselines for scripts/benchmark_suite.py."""
+"""Drop-in Spatial (3D) competitor baselines for benchmarks/benchmark_suite.py."""
 
 from __future__ import annotations
 

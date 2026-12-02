@@ -25,7 +25,7 @@ from chongming_scorer.scorer import score_run
 from chongming_scorer.storage import RunOutputPackage, TestScenePackage
 
 ROOT = Path(__file__).resolve().parents[1]
-PRODUCER_DIR = ROOT / "godot_producer"
+PRODUCER_DIR = ROOT / "sim/godot_producer"
 VSWITCH_BIN = ROOT / "target/debug/vswitch"
 GODOT = os.environ.get("CHONGMING_GODOT") or shutil.which("godot4") or shutil.which("godot")
 
