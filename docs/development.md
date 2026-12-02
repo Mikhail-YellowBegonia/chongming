@@ -156,6 +156,20 @@ uv run --frozen python scripts/rtk_calibrate.py --solve \
 - **GUI limitation**: The locked Python environment installs `opencv-python-headless` (which omits cross-platform HighGUI widgets and interactive point-list controls), so the GUI uses standard-library `tkinter` and `Pillow` for display/picking while keeping OpenCV for PnP and reprojection.
 - Keep camera frames, survey CSVs, correspondences, and exported JSONs in ignored directories such as `results/` or outside the repository.
 
+### Multi-station LED wand self-calibration
+
+[scripts/calibrate_wand.py](../scripts/calibrate_wand.py) calibrates multi-station extrinsics offline from synchronized videos of a bright moving LED wand (or pre-extracted 2D detections) without requiring initial camera orientations or an IMU:
+
+```sh
+uv run --frozen python scripts/calibrate_wand.py \
+  results/wand_manifest.json \
+  --fix-positions \
+  --output results/calibrated_extrinsics.json
+```
+
+- Each station entry in the manifest specifies `station_id`, `main_camera` intrinsics/distortion, either `video_path` or `detections`, and optional `surveyed_position_enu_m` or `rtk_llh_deg_m` (WGS84 latitude/longitude/ellipsoidal height converted to local ENU metres automatically).
+- Use `--fix-positions` when RTK station coordinates are surveyed to centimetre accuracy, or `--position-prior-sigma-m <m>` (default `0.03`) to refine station positions softly around RTK measurements.
+
 ### macOS camera recording and timestamp audit
 
 [scripts/record_camera.py](../scripts/record_camera.py) records raw camera video without overlays (`--width 1920 --height 1080 --fps 30` by default) paired 1-to-1 with per-frame timestamps, session metadata, and a post-capture timing report:
