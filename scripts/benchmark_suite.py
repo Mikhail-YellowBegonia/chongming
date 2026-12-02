@@ -513,7 +513,14 @@ def run_spatial_only(
             association=replace(
                 base.association, minimum_independent_stations=min_st, spatial_gate_m=0.5
             ),
-            geometry=replace(base.geometry, minimum_independent_stations=min_st),
+            geometry=replace(
+                base.geometry,
+                minimum_independent_stations=min_st,
+                robust_loss_definition="huber"
+                if use_cont
+                else base.geometry.robust_loss_definition,
+                robust_loss_scale_sigma=2.5 if use_cont else base.geometry.robust_loss_scale_sigma,
+            ),
         )
         algo = create_voxel_cluster_algorithm(
             continuity_tracker=use_cont,
