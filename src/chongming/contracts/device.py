@@ -82,6 +82,9 @@ class FrameDifferencePolicy:
     fd_float_min_threshold: float = 10.0
     fd_float_max_threshold: float = 40.0
     fd_float_ema_alpha: float = 0.1
+    apply_stabilization: bool = False
+    stabilization_padding_px: int = 4
+    stabilization_deadband_px: float = 0.15
 
 
 @dataclass(frozen=True, kw_only=True)
