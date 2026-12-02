@@ -25,34 +25,68 @@ from chongming.modules.fusion_motion import validate_predictions
 Array = NDArray[np.float64]
 
 
-def _pairwise_ray_distance(
-    o1: Array,
-    d1: Array,
-    o2: Array,
-    d2: Array,
+def _pairwise_ray_distances_vectorized(
+    o_a: Array,
+    d_a: Array,
+    o_b: Array,
+    d_b: Array,
     *,
-    min_sin_angle: float = 0.05,
-    min_depth_m: float = 0.2,
-) -> tuple[float, Array] | None:
-    """Closest skew distance and midpoint between two forward unit rays."""
-    cross = np.cross(d1, d2)
-    sin2 = float(np.dot(cross, cross))
-    if sin2 < min_sin_angle * min_sin_angle:
-        return None
-    w0 = o1 - o2
-    b = float(np.dot(d1, d2))
+    gate_m: float,
+    min_sin_angle: float,
+    min_depth_m: float,
+    top_k_per_ray: int = 8,
+) -> list[tuple[int, int, float]]:
+    """Vectorized closest skew distances between two stations' forward unit rays."""
+    na = o_a.shape[0]
+    nb = o_b.shape[0]
+    if na == 0 or nb == 0:
+        return []
+
+    b = d_a @ d_b.T  # (na, nb)
     denom = 1.0 - b * b
-    if denom <= 1e-9:
-        return None
-    d = float(np.dot(d1, w0))
-    e = float(np.dot(d2, w0))
-    s1 = (b * e - d) / denom
-    s2 = (e - b * d) / denom
-    if s1 <= min_depth_m or s2 <= min_depth_m:
-        return None
-    p1 = o1 + s1 * d1
-    p2 = o2 + s2 * d2
-    return float(np.linalg.norm(p1 - p2)), 0.5 * (p1 + p2)
+    valid = denom >= (min_sin_angle * min_sin_angle)
+    if not np.any(valid):
+        return []
+
+    safe_denom = np.where(valid, denom, 1.0)
+    w0 = o_a[:, None, :] - o_b[None, :, :]  # (na, nb, 3)
+    d = np.einsum("ai,abi->ab", d_a, w0)
+    e = np.einsum("bi,abi->ab", d_b, w0)
+    s1 = (b * e - d) / safe_denom
+    s2 = (e - b * d) / safe_denom
+    valid &= (s1 > min_depth_m) & (s2 > min_depth_m)
+    if not np.any(valid):
+        return []
+
+    diff = w0 + s1[:, :, None] * d_a[:, None, :] - s2[:, :, None] * d_b[None, :, :]
+    dist2 = np.einsum("abi,abi->ab", diff, diff)
+    mask = valid & (dist2 <= gate_m * gate_m)
+    rows, cols = np.nonzero(mask)
+    if rows.size == 0:
+        return []
+
+    dists = np.sqrt(dist2[rows, cols])
+    edges = [(int(r), int(c), float(dist)) for r, c, dist in zip(rows, cols, dists, strict=True)]
+    if top_k_per_ray > 0 and len(edges) > top_k_per_ray * max(na, nb):
+        # Prune dense clutter edges to each ray's top-K nearest cross-station neighbors.
+        by_a: dict[int, list[tuple[float, int]]] = defaultdict(list)
+        by_b: dict[int, list[tuple[float, int]]] = defaultdict(list)
+        for ia, ib, dist in edges:
+            by_a[ia].append((dist, ib))
+            by_b[ib].append((dist, ia))
+        keep_a: set[tuple[int, int]] = set()
+        for ia, lst in by_a.items():
+            lst.sort()
+            for _dist, ib in lst[:top_k_per_ray]:
+                keep_a.add((ia, ib))
+        keep_b: set[tuple[int, int]] = set()
+        for ib, lst in by_b.items():
+            lst.sort()
+            for _dist, ia in lst[:top_k_per_ray]:
+                keep_b.add((ia, ib))
+        mutual = keep_a & keep_b
+        edges = [(ia, ib, dist) for ia, ib, dist in edges if (ia, ib) in mutual]
+    return edges
 
 
 def _sparse_gated_bipartite_match(
@@ -119,13 +153,10 @@ def _triangulate_dlt_linear(origins: Array, directions: Array) -> Array | None:
     if n < 2:
         return None
     eye3 = np.eye(3, dtype=np.float64)
-    a_mat = np.zeros((3, 3), dtype=np.float64)
-    b_vec = np.zeros(3, dtype=np.float64)
-    for idx in range(n):
-        d = directions[idx]
-        proj = eye3 - np.outer(d, d)
-        a_mat += proj
-        b_vec += proj @ origins[idx]
+    # Vectorized A = sum(I - d_i d_i^T), b = sum((I - d_i d_i^T) o_i)
+    a_mat = float(n) * eye3 - directions.T @ directions
+    d_dot_o = np.einsum("ni,ni->n", directions, origins)
+    b_vec = np.sum(origins - d_dot_o[:, None] * directions, axis=0)
     eigs = np.linalg.eigvalsh(a_mat)
     if float(eigs[0]) <= 1e-6 * max(1.0, float(eigs[-1])):
         return None
@@ -135,66 +166,48 @@ def _triangulate_dlt_linear(origins: Array, directions: Array) -> Array | None:
     return pt
 
 
-def _extract_consistent_cliques(
-    comp: list[int],
-    station_ids: tuple[str, ...],
-    origins: Array,
-    directions: Array,
+def _extract_consistent_cliques_fast(
+    adj: list[set[int]],
     pair_dist: dict[tuple[int, int], float],
-    pair_gate_m: float,
-    min_sin_angle: float,
+    station_ids: tuple[str, ...],
+    min_clique_size: int,
 ) -> list[tuple[int, ...]]:
-    """Extract disjoint cycle-consistent cliques (<=1 ray per station) from a component."""
-    remaining = set(comp)
+    """Extract disjoint cycle-consistent cliques in O(E log E) using Hungarian-matched adjacency.
+
+    Because each station pair contributes at most one 1-to-1 matched edge per ray, every node
+    has degree <= S - 1 (S = number of stations), so intersecting ``adj[u] & adj[v]`` bounds
+    clique expansion to at most S - 2 common neighbors with zero triple loops.
+    """
+    sorted_edges = sorted((dist, u, v) for (u, v), dist in pair_dist.items())
+    used: set[int] = set()
     cliques: list[tuple[int, ...]] = []
-    while len(remaining) >= 2:
-        best_edge: tuple[float, int, int] | None = None
-        for u in remaining:
-            for v in remaining:
-                if u >= v:
-                    continue
-                d = pair_dist.get((u, v))
-                if d is not None and (best_edge is None or d < best_edge[0]):
-                    best_edge = (d, u, v)
-        if best_edge is None:
-            break
-        _, u0, v0 = best_edge
+
+    for _dist, u0, v0 in sorted_edges:
+        if u0 in used or v0 in used:
+            continue
         clique = [u0, v0]
         used_sids = {station_ids[u0], station_ids[v0]}
-        while True:
-            best_add: tuple[float, int] | None = None
-            for w in sorted(remaining):
-                if w in clique or station_ids[w] in used_sids:
+        common = (adj[u0] & adj[v0]) - used
+        if common:
+            candidates: list[tuple[float, int]] = []
+            for w in common:
+                if station_ids[w] in used_sids:
                     continue
-                dists: list[float] = []
-                ok = True
-                for member in clique:
-                    key = (min(w, member), max(w, member))
-                    d_wm = pair_dist.get(key)
-                    if d_wm is None:
-                        res = _pairwise_ray_distance(
-                            origins[w],
-                            directions[w],
-                            origins[member],
-                            directions[member],
-                            min_sin_angle=min_sin_angle,
-                        )
-                        if res is None or res[0] > pair_gate_m:
-                            ok = False
-                            break
-                        d_wm = res[0]
-                    dists.append(d_wm)
-                if ok:
-                    mean_d = sum(dists) / len(dists)
-                    if best_add is None or mean_d < best_add[0]:
-                        best_add = (mean_d, w)
-            if best_add is None:
-                break
-            w_add = best_add[1]
-            clique.append(w_add)
-            used_sids.add(station_ids[w_add])
-        cliques.append(tuple(sorted(clique)))
-        remaining.difference_update(clique)
+                d_u = pair_dist[(min(u0, w), max(u0, w))]
+                d_v = pair_dist[(min(v0, w), max(v0, w))]
+                candidates.append((0.5 * (d_u + d_v), w))
+            candidates.sort()
+            for _score, w in candidates:
+                if w in used or station_ids[w] in used_sids:
+                    continue
+                if all((min(w, m_idx), max(w, m_idx)) in pair_dist for m_idx in clique):
+                    clique.append(w)
+                    used_sids.add(station_ids[w])
+        if len(clique) >= min_clique_size:
+            clique.sort()
+            cliques.append(tuple(clique))
+            used.update(clique)
+
     return cliques
 
 
@@ -234,28 +247,59 @@ class DirectEpipolarCandidateModule(ModuleShell):
 class EpipolarHungarianAssociationModule(ModuleShell):
     """Associate cross-station rays directly in continuous geometry via sparse Hungarian cliques.
 
-    This is the ``n -> 1`` specialization of spatial partitioning: it bypasses voxel-grid
-    discretization, runs pairwise epipolar distance gating + sparse connected-component
-    Hungarian matching + cycle-consistent clique extraction, and attaches track priors so
-    ``GeometryRefinementModule`` applies intra-window motion-aligned Huber IRLS.
+    This is the ``n -> 1`` specialization of spatial partitioning:
+    1. **Track-prediction-first gating** claims supporting rays for existing tracks in O(T * m),
+       allowing 2-station continuation (``policy.minimum_independent_stations``) without clutter
+       stealing true rays during unguided matching.
+    2. **Unguided vectorized epipolar matching** runs only on remaining rays, enforces a strict
+       3-station minimum (``new_track_minimum_stations = 3``) for new target creation, applies
+       density-adaptive gate tightening + burst-frame station guards, and extracts cliques in
+       O(E log E).
     """
 
     business_implemented = True
     policy: f.AssociationPolicy
     min_sin_angle: float = 0.01
     min_depth_m: float = 0.2
+    new_track_minimum_stations: int = 3
+    density_tighten_rays_per_station: float = 15.0
+    max_unguided_rays_per_station: int = 250
 
     def __post_init__(self) -> None:
         if (
             self.policy.minimum_independent_stations < 2
+            or self.new_track_minimum_stations < self.policy.minimum_independent_stations
             or not math.isfinite(self.policy.spatial_gate_m)
             or self.policy.spatial_gate_m <= 0.0
             or not math.isfinite(self.policy.prediction_spatial_gate_m)
             or self.policy.prediction_spatial_gate_m <= 0.0
             or not math.isfinite(self.min_sin_angle)
             or not (0.0 < self.min_sin_angle < 1.0)
+            or self.density_tighten_rays_per_station <= 0.0
+            or self.max_unguided_rays_per_station < 1
         ):
             raise ValueError("invalid epipolar-hungarian association policy")
+
+    def _triangulate_and_validate(
+        self,
+        clique: list[int] | tuple[int, ...],
+        origins: Array,
+        directions: Array,
+        gate_m: float,
+    ) -> tuple[Array, float] | None:
+        idx_arr = np.asarray(clique, dtype=np.intp)
+        pt = _triangulate_dlt_linear(origins[idx_arr], directions[idx_arr])
+        if pt is None:
+            return None
+        deltas = pt[None, :] - origins[idx_arr]
+        depths = np.einsum("ni,ni->n", directions[idx_arr], deltas)
+        if np.any(depths <= self.min_depth_m):
+            return None
+        perp = np.linalg.norm(deltas - depths[:, None] * directions[idx_arr], axis=1)
+        max_perp = float(np.max(perp))
+        if max_perp > gate_m:
+            return None
+        return pt, max_perp
 
     def associate(
         self,
@@ -270,14 +314,10 @@ class EpipolarHungarianAssociationModule(ModuleShell):
         ray_list = window.rays
         n_rays = len(ray_list)
         all_ids = tuple(_event_id(r) for r in ray_list)
-        by_station: dict[str, list[int]] = defaultdict(list)
         sids_tuple = tuple(str(r.event.envelope.station_id) for r in ray_list)
-        for idx, sid in enumerate(sids_tuple):
-            by_station[sid].append(idx)
-
-        sids = sorted(by_station)
-        min_st = self.policy.minimum_independent_stations
-        if len(sids) < min_st:
+        all_sids = sorted(set(sids_tuple))
+        min_track_st = self.policy.minimum_independent_stations
+        if len(all_sids) < min_track_st:
             return f.AssociationBatch(
                 window=window.key,
                 selected_groups=(),
@@ -293,136 +333,184 @@ class EpipolarHungarianAssociationModule(ModuleShell):
         directions /= np.maximum(np.linalg.norm(directions, axis=1, keepdims=True), 1e-12)
 
         pair_gate = self.policy.spatial_gate_m
-        adj: list[set[int]] = [set() for _ in range(n_rays)]
-        pair_dist: dict[tuple[int, int], float] = {}
-
-        for a in range(len(sids)):
-            idx_a = by_station[sids[a]]
-            for b in range(a + 1, len(sids)):
-                idx_b = by_station[sids[b]]
-                edges: list[tuple[int, int, float]] = []
-                for ia, ra in enumerate(idx_a):
-                    oa, da = origins[ra], directions[ra]
-                    for ib, rb in enumerate(idx_b):
-                        res = _pairwise_ray_distance(
-                            oa,
-                            da,
-                            origins[rb],
-                            directions[rb],
-                            min_sin_angle=self.min_sin_angle,
-                            min_depth_m=self.min_depth_m,
-                        )
-                        if res is not None and res[0] <= pair_gate:
-                            edges.append((ia, ib, res[0]))
-                for ia, ib, dist in _sparse_gated_bipartite_match(edges, pair_gate):
-                    ra, rb = idx_a[ia], idx_b[ib]
-                    adj[ra].add(rb)
-                    adj[rb].add(ra)
-                    pair_dist[(min(ra, rb), max(ra, rb))] = dist
-
-        visited = [False] * n_rays
-        cliques: list[tuple[int, ...]] = []
-        for start in range(n_rays):
-            if visited[start] or not adj[start]:
-                continue
-            comp: list[int] = []
-            stack = [start]
-            visited[start] = True
-            while stack:
-                node = stack.pop()
-                comp.append(node)
-                for nb in adj[node]:
-                    if not visited[nb]:
-                        visited[nb] = True
-                        stack.append(nb)
-            comp.sort()
-            comp_sids = [sids_tuple[r] for r in comp]
-            if len(set(comp_sids)) == len(comp_sids):
-                cliques.append(tuple(comp))
-            else:
-                cliques.extend(
-                    _extract_consistent_cliques(
-                        comp,
-                        sids_tuple,
-                        origins,
-                        directions,
-                        pair_dist,
-                        pair_gate,
-                        self.min_sin_angle,
-                    )
-                )
-
-        # Evaluate linear DLT position for each clique and attach nearest track prior (1-to-1).
-        scored_cliques: list[tuple[int, float, tuple[int, ...], Array]] = []
-        for clique in cliques:
-            if len(clique) < min_st:
-                continue
-            idx_arr = np.asarray(clique, dtype=np.intp)
-            pt = _triangulate_dlt_linear(origins[idx_arr], directions[idx_arr])
-            if pt is None:
-                continue
-            deltas = pt[None, :] - origins[idx_arr]
-            depths = np.einsum("ni,ni->n", directions[idx_arr], deltas)
-            if np.any(depths <= self.min_depth_m):
-                continue
-            perp = np.linalg.norm(deltas - depths[:, None] * directions[idx_arr], axis=1)
-            max_perp = float(np.max(perp))
-            if max_perp > pair_gate:
-                continue
-            scored_cliques.append((len(clique), max_perp, clique, pt))
-
-        scored_cliques.sort(key=lambda item: (-item[0], item[1], item[2]))
-
-        pred_positions = [
-            (pred.track_id, np.asarray(pred.position_enu_m, dtype=np.float64))
-            for pred in predictions
-        ]
-        used_tracks: set[m.TrackId] = set()
-        used_rays: set[m.EventId] = set()
-        selected_positions: list[Array] = []
-        selected: list[f.AssociatedRayGroup] = []
         pred_gate = self.policy.prediction_spatial_gate_m
         merge_m = min(pair_gate, 0.45) if pair_gate <= 1.0 else 0.45 * pair_gate
 
-        for n_st, _max_perp, clique, pt in scored_cliques:
-            ids = tuple(sorted(all_ids[r] for r in clique))
-            if any(eid in used_rays for eid in ids):
-                continue
-            if any(float(np.linalg.norm(pt - pos)) <= merge_m for pos in selected_positions):
-                continue
-            chosen = tuple(ray_list[r] for r in clique)
-            matched_prior: m.TrackId | None = None
-            best_d = pred_gate
-            for tid, p_pos in pred_positions:
-                if tid in used_tracks:
+        used_ray_indices: set[int] = set()
+        used_rays: set[m.EventId] = set()
+        used_tracks: set[m.TrackId] = set()
+        selected_positions: list[Array] = []
+        selected: list[f.AssociatedRayGroup] = []
+
+        # Stage 1: Track-prediction-first ray claiming (O(T * m), 2-station continuation allowed).
+        if predictions:
+            sorted_preds = sorted(predictions, key=lambda p: str(p.track_id))
+            for pred in sorted_preds:
+                if len(used_ray_indices) == n_rays:
+                    break
+                p_pos = np.asarray(pred.position_enu_m, dtype=np.float64)
+                rem = [idx for idx in range(n_rays) if idx not in used_ray_indices]
+                if len(rem) < min_track_st:
+                    break
+                rem_arr = np.asarray(rem, dtype=np.intp)
+                deltas = p_pos[None, :] - origins[rem_arr]
+                depths = np.einsum("ni,ni->n", directions[rem_arr], deltas)
+                perp = np.linalg.norm(deltas - depths[:, None] * directions[rem_arr], axis=1)
+                valid_idx = np.nonzero((depths > self.min_depth_m) & (perp <= pred_gate))[0]
+                if valid_idx.size < min_track_st:
                     continue
-                d_m = float(np.linalg.norm(pt - p_pos))
-                if d_m <= best_d:
-                    best_d = d_m
-                    matched_prior = tid
-            if matched_prior is not None:
-                used_tracks.add(matched_prior)
-            used_rays.update(ids)
-            selected_positions.append(pt)
-            selected.append(
-                f.AssociatedRayGroup(
-                    hypothesis_id="epipolar/" + hashlib.sha256(repr(ids).encode()).hexdigest(),
-                    candidate_id="epipolar-direct",
-                    window=window.key,
-                    reference_time_ns=_reference_time(chosen),
-                    support_exposure_span_ns=_exposure_span(chosen),
-                    supporting_ray_event_ids=ids,
-                    supporting_station_ids=tuple(ray.event.envelope.station_id for ray in chosen),
-                    prior_track_id=matched_prior,
-                    motion_alignment_model=(
-                        f.MotionAlignmentModel.TRACK_PREDICTION
-                        if matched_prior is not None
-                        else f.MotionAlignmentModel.NARROW_WINDOW_WITHOUT_PRIOR
-                    ),
-                    score=float(n_st),
-                    score_definition=_STATION_SCORE,
+
+                # Pick the single closest ray per station to the predicted 3D position.
+                best_per_sid: dict[str, tuple[float, int]] = {}
+                for vi in valid_idx:
+                    r_idx = rem[int(vi)]
+                    sid = sids_tuple[r_idx]
+                    d_val = float(perp[int(vi)])
+                    prev = best_per_sid.get(sid)
+                    if prev is None or d_val < prev[0]:
+                        best_per_sid[sid] = (d_val, r_idx)
+                if len(best_per_sid) < min_track_st:
+                    continue
+
+                clique = [r_idx for _d, r_idx in sorted(best_per_sid.values())]
+                # Iteratively drop worst outlier station ray if a clutter ray slipped into pred_gate.
+                pt_res = self._triangulate_and_validate(clique, origins, directions, pair_gate)
+                while pt_res is None and len(clique) > min_track_st:
+                    idx_arr = np.asarray(clique, dtype=np.intp)
+                    pt_try = _triangulate_dlt_linear(origins[idx_arr], directions[idx_arr])
+                    if pt_try is None:
+                        clique.pop()
+                    else:
+                        d_try = pt_try[None, :] - origins[idx_arr]
+                        dep_try = np.einsum("ni,ni->n", directions[idx_arr], d_try)
+                        p_try = np.linalg.norm(
+                            d_try - dep_try[:, None] * directions[idx_arr], axis=1
+                        )
+                        worst = int(np.argmax(p_try))
+                        clique.pop(worst)
+                    pt_res = self._triangulate_and_validate(clique, origins, directions, pair_gate)
+
+                if pt_res is None:
+                    continue
+                pt, _max_perp = pt_res
+                if float(np.linalg.norm(pt - p_pos)) > pred_gate:
+                    continue
+                if any(float(np.linalg.norm(pt - pos)) <= merge_m for pos in selected_positions):
+                    continue
+
+                clique.sort()
+                ids = tuple(sorted(all_ids[r] for r in clique))
+                chosen = tuple(ray_list[r] for r in clique)
+                used_ray_indices.update(clique)
+                used_rays.update(ids)
+                used_tracks.add(pred.track_id)
+                selected_positions.append(pt)
+                selected.append(
+                    f.AssociatedRayGroup(
+                        hypothesis_id="epipolar/" + hashlib.sha256(repr(ids).encode()).hexdigest(),
+                        candidate_id="epipolar-track-guided",
+                        window=window.key,
+                        reference_time_ns=_reference_time(chosen),
+                        support_exposure_span_ns=_exposure_span(chosen),
+                        supporting_ray_event_ids=ids,
+                        supporting_station_ids=tuple(
+                            ray.event.envelope.station_id for ray in chosen
+                        ),
+                        prior_track_id=pred.track_id,
+                        motion_alignment_model=f.MotionAlignmentModel.TRACK_PREDICTION,
+                        score=float(len(clique)),
+                        score_definition=_STATION_SCORE,
+                    )
                 )
-            )
+
+        # Stage 2: Unguided vectorized epipolar matching on remaining rays (strict >= 3 stations).
+        by_station: dict[str, list[int]] = defaultdict(list)
+        for idx in range(n_rays):
+            if idx not in used_ray_indices:
+                by_station[sids_tuple[idx]].append(idx)
+
+        # Drop single-station burst-corrupted frames (e.g. AE exposure jumps) from unguided search.
+        unguided_sids = sorted(
+            sid
+            for sid, idxs in by_station.items()
+            if len(idxs) <= self.max_unguided_rays_per_station
+        )
+        min_new_st = self.new_track_minimum_stations
+
+        if len(unguided_sids) >= min_new_st:
+            avg_rays = sum(len(by_station[sid]) for sid in unguided_sids) / len(unguided_sids)
+            if avg_rays > self.density_tighten_rays_per_station:
+                scale = math.sqrt(avg_rays / self.density_tighten_rays_per_station)
+                effective_gate = max(0.35 * pair_gate, pair_gate / scale)
+                top_k = 4
+            else:
+                effective_gate = pair_gate
+                top_k = 8
+
+            adj: list[set[int]] = [set() for _ in range(n_rays)]
+            pair_dist: dict[tuple[int, int], float] = {}
+
+            for a in range(len(unguided_sids)):
+                idx_a = by_station[unguided_sids[a]]
+                arr_a = np.asarray(idx_a, dtype=np.intp)
+                o_a, d_a = origins[arr_a], directions[arr_a]
+                for b in range(a + 1, len(unguided_sids)):
+                    idx_b = by_station[unguided_sids[b]]
+                    arr_b = np.asarray(idx_b, dtype=np.intp)
+                    edges = _pairwise_ray_distances_vectorized(
+                        o_a,
+                        d_a,
+                        origins[arr_b],
+                        directions[arr_b],
+                        gate_m=effective_gate,
+                        min_sin_angle=self.min_sin_angle,
+                        min_depth_m=self.min_depth_m,
+                        top_k_per_ray=top_k,
+                    )
+                    for ia, ib, dist in _sparse_gated_bipartite_match(edges, effective_gate):
+                        ra, rb = idx_a[ia], idx_b[ib]
+                        adj[ra].add(rb)
+                        adj[rb].add(ra)
+                        pair_dist[(min(ra, rb), max(ra, rb))] = dist
+
+            cliques = _extract_consistent_cliques_fast(adj, pair_dist, sids_tuple, min_new_st)
+
+            scored_cliques: list[tuple[int, float, tuple[int, ...], Array]] = []
+            for u_clique in cliques:
+                pt_res = self._triangulate_and_validate(u_clique, origins, directions, pair_gate)
+                if pt_res is None:
+                    continue
+                pt, max_perp = pt_res
+                scored_cliques.append((len(u_clique), max_perp, u_clique, pt))
+
+            scored_cliques.sort(key=lambda item: (-item[0], item[1], item[2]))
+
+            for n_st, _max_perp, u_clique, pt in scored_cliques:
+                ids = tuple(sorted(all_ids[r] for r in u_clique))
+                if any(eid in used_rays for eid in ids):
+                    continue
+                if any(float(np.linalg.norm(pt - pos)) <= merge_m for pos in selected_positions):
+                    continue
+                chosen = tuple(ray_list[r] for r in u_clique)
+                used_rays.update(ids)
+                selected_positions.append(pt)
+                selected.append(
+                    f.AssociatedRayGroup(
+                        hypothesis_id="epipolar/" + hashlib.sha256(repr(ids).encode()).hexdigest(),
+                        candidate_id="epipolar-direct",
+                        window=window.key,
+                        reference_time_ns=_reference_time(chosen),
+                        support_exposure_span_ns=_exposure_span(chosen),
+                        supporting_ray_event_ids=ids,
+                        supporting_station_ids=tuple(
+                            ray.event.envelope.station_id for ray in chosen
+                        ),
+                        prior_track_id=None,
+                        motion_alignment_model=f.MotionAlignmentModel.NARROW_WINDOW_WITHOUT_PRIOR,
+                        score=float(n_st),
+                        score_definition=_STATION_SCORE,
+                    )
+                )
 
         if selected:
             status = (

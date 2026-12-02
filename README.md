@@ -17,7 +17,7 @@ Test Scene or live cameras
 
 Virtual scene truth and sensor rendering live in `godot_producer/` and `Test Scene` packages. Online algorithm packages (`chongming`, `chongming-edge`, `chongming-center-bus`) consume ordinary frames, policies, and online events without importing truth schemas.
 
-Current code includes open-set Edge foreground detection (`knn_fd` 3-channel color KNN + floating-threshold frame difference, `knn`, `two_frame`, `mog2`, optional external ViBe) with occupancy filtering and single-pass L1 blob clustering in both Python and Rust, checkerboard auxiliary calibration, coexisting Center multi-view association (`VoxelCluster` spatial pruning and continuous `Epipolar-Hungarian` cliques), Huber/GLS geometry refinement, 6-state 3D CV Kalman temporal-continuity tracking, Lock-Step/Wall-Clock `V-Switch` replay, a 5-axis Planar/Spatial benchmark suite, and independent size/range-aware scoring.
+Current code includes open-set Edge foreground detection (`knn_fd` 3-channel color KNN + floating-threshold frame difference, `knn`, `two_frame`, `mog2`, optional external ViBe) with occupancy filtering and single-pass L1 blob clustering in both Python and Rust, checkerboard auxiliary calibration, continuous `Epipolar-Hungarian` Center multi-view association (with track-prediction-first 2-station continuation, strict 3-station new-track creation, and archived `VoxelCluster` offline baseline), Huber/GLS geometry refinement, 6-state 3D CV Kalman temporal-continuity tracking, Lock-Step/Wall-Clock `V-Switch` replay, a 5-axis Planar/Spatial benchmark suite, and independent size/range-aware scoring.
 
 ## Documentation
 
