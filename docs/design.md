@@ -131,6 +131,19 @@ R_enu_from_main = R_enu_from_aux * R_aux_from_main
 
 Failed recognition transitions solutions from `VALID` -> `FROZEN` -> `STALE`, requiring configured consecutive matches to recover.
 
+### Motion self-calibration and main-camera drift control
+
+For field deployments without auxiliary checkerboard cameras or IMUs, [src/chongming/vision/extrinsic_calibration.py](../src/chongming/vision/extrinsic_calibration.py) recovers per-station extrinsics directly from synchronized 2D observations of a single moving target (such as a handheld LED calibration wand or airborne target):
+
+- **Initialization**: five-point Essential Matrix + RANSAC on the best-parallax station pair, followed by incremental PnP resectioning and DLT triangulation for remaining stations. No orientation prior is required.
+- **Gauge alignment**: when at least three non-collinear stations have surveyed RTK positions (`surveyed_position_enu_m`), Umeyama `Sim(3)` aligns the station ring to ENU metres and locks all seven global degrees of freedom (leaving only 3-DoF rotation per station under fixed or prior-weighted RTK positions). Two-station baseline scale and unit-baseline local modes are also supported.
+- **Refinement**: pure-NumPy Schur-complement Levenberg-Marquardt Bundle Adjustment with Huber weighting on undistorted pixel residuals and post-BA outlier rejection.
+
+Long-term mount drift is tracked without an auxiliary camera via [src/chongming/vision/drift_monitor.py](../src/chongming/vision/drift_monitor.py):
+
+- **Per-station visual drift (`VisualDriftMonitor`)**: matches ORB static ground/horizon features against a time-of-day anchor bank and solves depth-invariant 3-DoF pure rotation drift via 2-ray RANSAC + Kabsch SVD. High-frequency frame shifts from `StabilizationStage` (`eis_offset`) can also be mapped to small-angle rotation deltas via `rotation_delta_from_eis_offset`.
+- **Cross-station watchdog (`EpipolarDriftWatchdog`)**: tracks sliding-window angular residuals between confirmed 3D tracks and per-station rays at Center to isolate a single drifting station.
+
 ### World rays
 
 `RayGenerationModule` unprojects main detections into ENU unit vectors and propagates pixel covariance via the inverse projection Jacobian into tangent basis `(tangent_u_enu_unit, tangent_v_enu_unit)`, preserving independent vs shared installation/calibration uncertainty references.
