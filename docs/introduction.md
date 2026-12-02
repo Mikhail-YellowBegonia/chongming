@@ -12,7 +12,7 @@ Each station has two cameras. The main camera watches moving targets. The auxili
 
 The system separates scene generation, online algorithms, routing, evaluation, and display into independent processes:
 
-- **Godot Producer** (`godot_producer/`): generates 3D scenes, renders main/auxiliary images, computes 64-bit target truth and visibility, and optionally emits virtual rays.
+- **Godot Producer** (`sim/godot_producer/`, optional/legacy): generates 3D scenes, renders main/auxiliary images, computes 64-bit target truth and visibility, and optionally emits virtual rays.
 - **Test Scene**: an immutable recording package produced by `V-Switch Record` from `Godot Producer` streams.
 - **Edge & Center** (`chongming-edge`, `chongming-center-bus`): online algorithm processes that run on real or recorded camera streams and connect to `V-Switch` (`crates/vswitch/`) over TCP Protobuf.
 - **Scorer** (`chongming-scorer`): compares online results against `Test Scene` truth offline or live via `V-Switch`.

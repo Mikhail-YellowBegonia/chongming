@@ -51,7 +51,7 @@
         };
 
       # Test-scene assets that are not in Git. Each archive is produced by
-      # scripts/pack_local_asset.py and attached to a GitHub prerelease; Nix
+      # sim/pack_local_asset.py and attached to a GitHub prerelease; Nix
       # pins the bytes. See docs/development.md#fixed-test-assets.
       localAssetsFor =
         system:

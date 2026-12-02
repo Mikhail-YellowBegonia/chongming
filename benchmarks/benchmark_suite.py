@@ -23,6 +23,12 @@ if __package__ in (None, ""):
 import cv2
 import numpy as np
 
+from benchmarks.spatial_baselines import (
+    EpipolarHungarianBAKalmanTracker,
+    RansacRayVotingTracker,
+    SpatialWindowTracker,
+    TriangulateJPDA3DTracker,
+)
 from chongming.bus.center_process import default_online_clock_mapping
 from chongming.bus.codec import (
     calibration_state_event_from_proto,
@@ -43,12 +49,6 @@ from chongming.contracts.model import (
 from chongming.modules.fusion_continuity import ContinuityPolicy
 from chongming.reference import create_epipolar_algorithm, create_voxel_cluster_algorithm
 from chongming_scorer.storage import RunOutputPackage, TestScenePackage
-from scripts.spatial_baselines import (
-    EpipolarHungarianBAKalmanTracker,
-    RansacRayVotingTracker,
-    SpatialWindowTracker,
-    TriangulateJPDA3DTracker,
-)
 
 SPATIAL_TRACKER_REGISTRY: dict[str, type[SpatialWindowTracker]] = {
     "epipolar-hungarian-ba-kalman": EpipolarHungarianBAKalmanTracker,

@@ -16,11 +16,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from rtk_calibrate import load_intrinsics_json
+if __package__ in (None, ""):
+    _REPO_ROOT = Path(__file__).resolve().parents[2]
+    if str(_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_REPO_ROOT))
 
 from chongming_proto.online import common_pb2, online_pb2
 from chongming_proto.truth import truth_pb2
 from chongming_scorer.storage import TestSceneWriter, sha256_file
+from scripts.rtk_calibrate import load_intrinsics_json
 
 
 def read_timestamps(path: Path, width: int, height: int) -> tuple[str, list[int]]:

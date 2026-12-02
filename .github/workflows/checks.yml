@@ -58,7 +58,7 @@ jobs:
                   git diff --no-ext-diff --no-color
 
             - name: Lint Python
-              run: ruff check src tests scripts
+              run: ruff check src tests scripts benchmarks sim
 
             - name: Check Python types
               run: uv run --frozen mypy src tests

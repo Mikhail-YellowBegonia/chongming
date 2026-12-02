@@ -7,15 +7,21 @@ It provides a standalone Godot virtual scene producer, online edge and center bu
 ## How it works
 
 ```text
-Godot Producer (godot_producer/)
+Godot Producer (sim/godot_producer/) [optional/legacy]
   -> V-Switch Record (crates/vswitch/) -> immutable Test Scene (.pb.zst + MP4)
 
-Test Scene or live cameras
-  -> Edge process (chongming-edge) -> V-Switch Relay -> Center process (chongming-center-bus)
+Test Scene (public datasets or virtual) or live cameras
+  -> Edge process (chongming-edge / crates/edge) -> V-Switch Relay -> Center process (chongming-center-bus)
   -> V-Switch -> Scorer (chongming-scorer) + passive Godot Viewer (--viewer)
 ```
 
-Virtual scene truth and sensor rendering live in `godot_producer/` and `Test Scene` packages. Online algorithm packages (`chongming`, `chongming-edge`, `chongming-center-bus`) consume ordinary frames, policies, and online events without importing truth schemas.
+The repository is organized into three layers:
+
+1. **Core Pipeline**: `src/chongming/`, `src/chongming_proto/`, `proto/`, `crates/edge/`, `crates/vswitch/`, and operational tools in `scripts/`.
+2. **Open Benchmark**: [benchmarks/](benchmarks/README.md) (`benchmark_suite.py`, `spatial_baselines/`, `importers/`) and `src/chongming_scorer/` (`chongming-scorer`).
+3. **Virtual Scene Producer (Optional / Legacy)**: [sim/](sim/README.md) (`godot_producer/`, `scenarios/`, `pack_local_asset.py`).
+
+Virtual scene truth and sensor rendering live in `sim/godot_producer/` and `Test Scene` packages. Online algorithm packages (`chongming`, `chongming-edge`, `chongming-center-bus`) consume ordinary frames, policies, and online events without importing truth schemas.
 
 Current code includes open-set Edge foreground detection (`knn_fd` 3-channel color KNN + floating-threshold frame difference, `knn`, `two_frame`, `mog2`, optional external ViBe) with occupancy filtering and single-pass L1 blob clustering in both Python and Rust, checkerboard auxiliary calibration, continuous `Epipolar-Hungarian` Center multi-view association (with track-prediction-first 2-station continuation, strict 3-station new-track creation, and archived `VoxelCluster` offline baseline), Huber/GLS geometry refinement, 6-state 3D CV Kalman temporal-continuity tracking, Lock-Step/Wall-Clock `V-Switch` replay, a 5-axis Planar/Spatial benchmark suite, and independent size/range-aware scoring.
 
@@ -34,7 +40,7 @@ Current code includes open-set Edge foreground detection (`knn_fd` 3-channel col
 
 ## Start
 
-Use the repository's Nix and uv environment. Godot 4.7.2 stable and an OpenGL 3.3 graphics context are required for virtual scene recording (`godot_producer/`) and passive visualization (`Godot Viewer`). FFmpeg is required for video encoding and playback. Setup commands, software rendering, and release installation are in [Development](docs/development.md#environment).
+Use the repository's Nix and uv environment. Godot 4.7.2 stable and an OpenGL 3.3 graphics context are required for optional virtual scene recording (`sim/godot_producer/`) and passive visualization (`Godot Viewer`). FFmpeg is required for video encoding and playback. Setup commands, software rendering, and release installation are in [Development](docs/development.md#environment).
 
 After setup, build `vswitch` and run a smoke check:
 

@@ -27,15 +27,15 @@ Notes from checking calibration variants and stream metadata:
 ## Annotation, timeline, and coordinate findings
 
 1. **Native frame indexing**: `dataset3/detections/camX.txt` uses 1-based `frame no.` mapped 1:1 to 0-based native decoded frames (`frame_no - 1`), not fixed-fps resampled indices. Visual checks on VFR `cam1.mp4` confirm that `frame no. = 16559` aligns at native frame index `16558`, whereas fixed-30fps remapping shifts off-target (`16567`).
-2. **Zero sentinel for unlabelled frames**: Entries equal to `(0.0, 0.0)` represent unlabelled or out-of-FOV frames. [import_eth_dataset3.py](../../scripts/import_eth_dataset3.py) keeps every frame in `FrameIndexEntry` for video replay while omitting `TruthFrame` projections on `(0.0, 0.0)` frames so Edge scoring ignores `unlabelled_frames`.
+2. **Zero sentinel for unlabelled frames**: Entries equal to `(0.0, 0.0)` represent unlabelled or out-of-FOV frames. [import_eth_dataset3.py](../../benchmarks/importers/import_eth_dataset3.py) keeps every frame in `FrameIndexEntry` for video replay while omitting `TruthFrame` projections on `(0.0, 0.0)` frames so Edge scoring ignores `unlabelled_frames`.
 3. **Permuted local camera centers**: `dataset3/camera-locations/campos.txt` is mean-centered in a local coordinate system whose row order is permuted relative to `dataset3/cameras.txt` by `(0, 4, 2, 1, 3, 5)` (`cam0 -> row 0`, `cam1 -> row 4`, `cam2 -> row 2`, `cam3 -> row 1`, `cam4 -> row 3`, `cam5 -> row 5`). After applying that permutation, SE(3) alignment to `dataset3/trajectory/rtk.txt` (`FixPosition F2 GT_ENU`) yields rotation `4.366 deg`, translation `[38.6165, 11.0634, 2.4675] m`, and `se3_rmse = 0.8459 m` (vs `62.381 m` unpermuted identity RMSE).
 4. **Offline timeline synchronization**: Using `ffprobe` `packet=pts_time`, common-timeline offsets onto the `cam5` clock are `0.0 s` (`cam5`), `-31.0 s` (`cam1`), and `-15.810 s` (`cam2`). `rtk.txt` contains `3,305` three-column ENU points without timestamps; offline trajectory fitting places it at `5.0014 Hz` with `t0 = -59.025 s` on the `cam5` clock.
-5. **VFR slice encoding and short GOP (`--gop`)**: [import_eth_dataset3.py](../../scripts/import_eth_dataset3.py) slices frames with `select='between(n,start,end)',setpts=PTS-STARTPTS`, `-fps_mode passthrough`, `-enc_time_base 1:90000`, `-video_track_timescale 90000`, `-c:v libx264`, `-bf 0`, and `-g <gop>`. Explicit `-enc_time_base 1:90000` avoids FFmpeg defaulting to `r_frame_rate` (`1/30 s`), which caused `3000`-tick quantization DTS collisions when slicing VFR `cam1.mp4`. Setting `--gop 10` (default) bounds keyframe lookback in `H264StreamDecoder::decode` ([frame_source.rs](../../crates/edge/src/frame_source.rs)), cutting `cam5` mean `decode_ms` from `151.38 ms` (default GOP) to `75.29 ms` (`p95` from `322.43 ms` to `89.36 ms`, `max` from `6226.47 ms` to `158.24 ms`).
+5. **VFR slice encoding and short GOP (`--gop`)**: [import_eth_dataset3.py](../../benchmarks/importers/import_eth_dataset3.py) slices frames with `select='between(n,start,end)',setpts=PTS-STARTPTS`, `-fps_mode passthrough`, `-enc_time_base 1:90000`, `-video_track_timescale 90000`, `-c:v libx264`, `-bf 0`, and `-g <gop>`. Explicit `-enc_time_base 1:90000` avoids FFmpeg defaulting to `r_frame_rate` (`1/30 s`), which caused `3000`-tick quantization DTS collisions when slicing VFR `cam1.mp4`. Setting `--gop 10` (default) bounds keyframe lookback in `H264StreamDecoder::decode` ([frame_source.rs](../../crates/edge/src/frame_source.rs)), cutting `cam5` mean `decode_ms` from `151.38 ms` (default GOP) to `75.29 ms` (`p95` from `322.43 ms` to `89.36 ms`, `max` from `6226.47 ms` to `158.24 ms`).
 
 ## Online scope and missing 3D prerequisites
 
 - Upstream does not provide 3D camera orientations (`orientation_status: not_provided_upstream`) or RTK sample timestamps. Fitted camera orientations, SE(3)-aligned camera centers, and RTK clock alignment are offline verification aids only and are never passed to online Edge or Center inputs.
-- [import_eth_dataset3.py](../../scripts/import_eth_dataset3.py) writes per-station intrinsics (`K-matrix` and 5-element distortion, zero-padding 4-element vectors) into `StationConfig.camera_models` while omitting unverified extrinsics.
+- [import_eth_dataset3.py](../../benchmarks/importers/import_eth_dataset3.py) writes per-station intrinsics (`K-matrix` and 5-element distortion, zero-padding 4-element vectors) into `StationConfig.camera_models` while omitting unverified extrinsics.
 - Stock Rust `Edge` currently estimates extrinsics from checkerboards (`opencv-checkerboard-v1`) rather than consuming static surveyed poses, camera exposures are asynchronous across stations (`cam5` 50 Hz CFR vs `cam1` ~30.02 Hz VFR), and `CenterIncrementalScorer` requires synchronous `experiment_time_ns` steps plus `body_aabb_diagonal_m` when size metrics are enabled (`bounding_radius_m` is set to `0.5`). Consequently, `cam5` and `cam5 + cam1` runs validate 2D Edge detection/tracking; 3D geometry is verified separately offline below.
 
 ## Reproducing conversion, verification, replay, and scoring
@@ -47,12 +47,12 @@ Run all commands inside the pinned Nix environment (`--no-update-lock-file`) wit
 nix develop --no-update-lock-file .#ci --command uv run --frozen python -m unittest tests/test_import_eth_dataset3.py -v
 
 # 2. Import [80, 180] s single-station (cam5) and two-station (cam5 + cam1) samples with --gop 10
-nix develop --no-update-lock-file --command uv run --frozen python scripts/import_eth_dataset3.py \
+nix develop --no-update-lock-file --command uv run --frozen python benchmarks/importers/import_eth_dataset3.py \
   --dataset-root external-projects/eth-dataset3-check \
   --output results/eth-d3-cam5-gop10-20261128 \
   --camera cam5 --start-s 80 --duration-s 100 --gop 10
 
-nix develop --no-update-lock-file --command uv run --frozen python scripts/import_eth_dataset3.py \
+nix develop --no-update-lock-file --command uv run --frozen python benchmarks/importers/import_eth_dataset3.py \
   --dataset-root external-projects/eth-dataset3-check \
   --output results/eth-d3-cam5-cam1-gop10-20261128 \
   --camera cam5 --camera cam1 --start-s 80 --duration-s 100 --gop 10
@@ -64,7 +64,7 @@ nix develop --no-update-lock-file --command ./target/release/vswitch verify-scen
   results/eth-d3-cam5-cam1-gop10-20261128 --verify-videos
 
 # 4. Run stock Release Edge replay (vswitch --mode edge --stepping lock-step + edge --warmup-hold-s 0)
-#    using scenarios/policies/field/eth_dataset3_occupancy.json, then score:
+#    using sim/scenarios/policies/field/eth_dataset3_occupancy.json, then score:
 nix develop --no-update-lock-file --command uv run --frozen chongming-scorer score \
   --scene results/eth-d3-cam5-gop10-20261128 \
   --run results/eth-d3-cam5-gop10-edge-run-20261128 \
@@ -91,7 +91,7 @@ All four packages passed both `chongming-scorer verify-scene --verify-videos` an
 
 ### Release Rust Edge 2D baseline (`gate_px = 15`, `warmup_s = 20`)
 
-Replays used stock unpatched `target/release/edge` and `target/release/vswitch` with [eth_dataset3_occupancy.json](../../scenarios/policies/field/eth_dataset3_occupancy.json) (`frame-difference-occupancy-v1`, `threshold = 4.0`, `blob_dilation_size = 3`, matching [2026-11-26-occupancy.json](../../scenarios/policies/field/2026-11-26-occupancy.json)). Under the lower synthetic default (`threshold = 2.0`, `blob_dilation_size = 5`), outdoor clutter on `cam5` produced `770,506` detections in the first `1,836` frames (`419.67` detections/frame) before timing out at `300 s`, whereas `threshold = 4.0` produced `11,954` detections across all `5,001` frames (`2.39` detections/frame) on `cam5`.
+Replays used stock unpatched `target/release/edge` and `target/release/vswitch` with [eth_dataset3_occupancy.json](../../sim/scenarios/policies/field/eth_dataset3_occupancy.json) (`frame-difference-occupancy-v1`, `threshold = 4.0`, `blob_dilation_size = 3`, matching [2026-11-26-occupancy.json](../../sim/scenarios/policies/field/2026-11-26-occupancy.json)). Under the lower synthetic default (`threshold = 2.0`, `blob_dilation_size = 5`), outdoor clutter on `cam5` produced `770,506` detections in the first `1,836` frames (`419.67` detections/frame) before timing out at `300 s`, whereas `threshold = 4.0` produced `11,954` detections across all `5,001` frames (`2.39` detections/frame) on `cam5`.
 
 | Run (`--mode edge`)                               | Scope         | Scored / Warmup / Unlabelled | TP / FP / FN              | Recall   | Precision | F1       | `decode_ms` (mean / p50 / p95 / max) | `cv_ms` (mean / p50 / p95) |
 | ------------------------------------------------- | ------------- | ---------------------------- | ------------------------- | -------- | --------- | -------- | ------------------------------------ | -------------------------- |
@@ -122,7 +122,7 @@ Key attribution findings and Phase 1 decisions:
 
 ### Phase 2 two-station cross-camera generalization (`cam5 + cam1`, Issue `#73`)
 
-After landing [area-before-dilation.patch](../field-tests/2026-11-26/area-before-dilation.patch) in [detection.rs](../../crates/edge/src/detection.rs), Release Rust `edge` was replayed on `results/eth-d3-cam5-cam1-gop10-20261128` (`8,002` total frames, `4,899` scored frames, `gate_px = 15`, `warmup_s = 20`) using identical parameters for both stations without per-camera tuning ([eth_dataset3_r6.json](../../scenarios/policies/field/eth_dataset3_r6.json) for `R6`, and `minimum_component_area_px2 = 8.0` for `R5`):
+After landing [area-before-dilation.patch](../field-tests/2026-11-26/area-before-dilation.patch) in [detection.rs](../../crates/edge/src/detection.rs), Release Rust `edge` was replayed on `results/eth-d3-cam5-cam1-gop10-20261128` (`8,002` total frames, `4,899` scored frames, `gate_px = 15`, `warmup_s = 20`) using identical parameters for both stations without per-camera tuning ([eth_dataset3_r6.json](../../sim/scenarios/policies/field/eth_dataset3_r6.json) for `R6`, and `minimum_component_area_px2 = 8.0` for `R5`):
 
 | Config / Binary                                        | Scope             | TP / FP / FN               | Recall       | Precision    | F1           | Obs/frame (mean / p95 / max) | `>10` frames | `cv_ms` mean  |
 | ------------------------------------------------------ | ----------------- | -------------------------- | ------------ | ------------ | ------------ | ---------------------------- | ------------ | ------------- |

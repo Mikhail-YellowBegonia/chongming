@@ -1,6 +1,6 @@
 # Planar / Spatial Optical Benchmark Specification
 
-This document defines the reproducible benchmark protocol for comparing Chongming against other optical multi-camera 3D tracking pipelines.
+This document defines the reproducible benchmark protocol for comparing Chongming against other optical multi-camera 3D tracking pipelines. Implementation lives in [benchmarks/](../benchmarks/README.md) (`benchmarks/benchmark_suite.py`, `benchmarks/spatial_baselines/`, `benchmarks/importers/`) and `src/chongming_scorer/`.
 
 ## 1. Modular Abstraction: Planar and Spatial
 

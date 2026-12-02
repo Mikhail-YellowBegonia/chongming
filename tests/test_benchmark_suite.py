@@ -6,7 +6,7 @@ import unittest
 
 import numpy as np
 
-from scripts.benchmark_suite import (
+from benchmarks.benchmark_suite import (
     SPATIAL_TRACKER_REGISTRY,
     _triangulate_rays_linear,
     d_eff_bin,

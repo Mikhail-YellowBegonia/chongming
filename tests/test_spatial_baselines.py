@@ -7,19 +7,19 @@ import unittest
 
 import numpy as np
 
-from chongming.contracts import model as m
-from scripts.spatial_baselines import (
+from benchmarks.spatial_baselines import (
     EpipolarHungarianBAKalmanTracker,
     RansacRayVotingTracker,
     TriangulateJPDA3DTracker,
 )
-from scripts.spatial_baselines.geometry import (
+from benchmarks.spatial_baselines.geometry import (
     extract_window_rays,
     gated_bipartite_match,
     linear_sum_assignment,
     refine_triangulation_huber_gn,
     triangulate_multiview_hungarian,
 )
+from chongming.contracts import model as m
 
 
 def _orthonormal_basis(d: np.ndarray) -> tuple[m.Vec3, m.Vec3, m.Vec3]:

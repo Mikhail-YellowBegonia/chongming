@@ -19,7 +19,7 @@ from chongming_proto.online import common_pb2, online_pb2
 from chongming_proto.truth import truth_pb2
 
 ROOT = Path(__file__).resolve().parents[1]
-PRODUCER_DIR = ROOT / "godot_producer"
+PRODUCER_DIR = ROOT / "sim/godot_producer"
 GODOT = os.environ.get("CHONGMING_GODOT") or shutil.which("godot4") or shutil.which("godot")
 
 

@@ -51,5 +51,5 @@ results/
 external-projects/
 recordings/
 
-# Test-scene assets unpacked from GitHub prereleases (see docs/user-guide.md)
-scenarios/assets/hannover-500m/
+# Test-scene assets unpacked from GitHub prereleases (see docs/development.md)
+sim/scenarios/assets/hannover-500m/

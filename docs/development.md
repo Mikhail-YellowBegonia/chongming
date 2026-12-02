@@ -42,7 +42,7 @@ chongming-edge --help
 chongming-scorer --help
 ```
 
-To build `vswitch` / `edge` or run `godot_producer/`, extract the sdist and run `cargo build -p vswitch -p edge` in the source directory.
+To build `vswitch` / `edge` or run `sim/godot_producer/`, extract the sdist and run `cargo build -p vswitch -p edge` in the source directory.
 
 ## Commands and modes
 
@@ -58,7 +58,7 @@ Use `--help` on any binary or script for the complete option list.
 
 ### Test Scene recording and replay
 
-1. **Record a `Test Scene`** from Godot Producer (`godot_producer/`):
+1. **Record a `Test Scene`** from Godot Producer (`sim/godot_producer/`):
 
    Start `vswitch record` (example addresses):
 
@@ -75,7 +75,7 @@ Use `--help` on any binary or script for the complete option list.
    Then launch Godot Producer pointing at those sockets (`clean_range.tscn` or `scenic_ridge.tscn`):
 
    ```sh
-   "$CHONGMING_GODOT" --path godot_producer -- \
+   "$CHONGMING_GODOT" --path sim/godot_producer -- \
      --scene-tscn res://scenes/clean_range.tscn \
      --bus 127.0.0.1:7000 --truth 127.0.0.1:7001 --steps 30
    ```
@@ -128,9 +128,9 @@ Note that `EventWindowPolicy.timeout_basis` supports `processing_time` (wall-clo
 4. **Legacy JSONL conversion**:
 
    ```sh
-   uv run --frozen python scripts/convert_legacy_recording.py test-scene \
+   uv run --frozen python benchmarks/importers/convert_legacy_recording.py test-scene \
      --recording <legacy-recording-dir> --output <test-scene-dir> --link-video
-   uv run --frozen python scripts/convert_legacy_recording.py run-output \
+   uv run --frozen python benchmarks/importers/convert_legacy_recording.py run-output \
      --scene <test-scene-dir> --output <run-output-dir> --mode integrated \
      --device-dir <legacy-device-dir> --center-dir <legacy-center-dir>
    ```
@@ -188,7 +188,7 @@ From the repository Nix shell:
 
 ```sh
 cargo build --locked -p vswitch -p edge
-uv run --frozen python scripts/import_mac_recording.py \
+uv run --frozen python benchmarks/importers/import_mac_recording.py \
   --video results/recordings/clip.mp4 \
   --timestamps results/recordings/clip_timestamps.csv \
   --intrinsics results/intrinsics.json \
@@ -202,7 +202,7 @@ Once `vswitch` reports its listening address, run this in a second Nix shell:
 
 ```sh
 ./target/debug/edge --host 127.0.0.1 --port 7000 \
-  --policy scenarios/policies/field/mac_edge.json
+  --policy sim/scenarios/policies/field/mac_edge.json
 ```
 
 The example MOG2 policy uses station ID `station-a` and a 15-frame background warmup. Record with `--station-id station-a` or copy the policy to your results directory and change its top-level key to match the CSV. Include some background before the first target enters the frame.
@@ -211,7 +211,7 @@ The importer creates an H.264 MP4 without B-frames and checks that its frame cou
 
 ## Device policy
 
-A policy file maps each station ID to a complete [DevicePolicy](../src/chongming/contracts/device.py), or uses `FrameDifferencePolicy` / `KalmanTrackingPolicy` workbench settings (see [scenarios/policies/](../scenarios/policies/)). Station IDs must match the active `StationConfig`s exactly. The loader rejects duplicate keys, unknown fields, invalid values, and unsupported algorithms.
+A policy file maps each station ID to a complete [DevicePolicy](../src/chongming/contracts/device.py), or uses `FrameDifferencePolicy` / `KalmanTrackingPolicy` workbench settings (see [sim/scenarios/policies/](../sim/scenarios/policies/)). Station IDs must match the active `StationConfig`s exactly. The loader rejects duplicate keys, unknown fields, invalid values, and unsupported algorithms.
 
 ```json
 {
@@ -274,7 +274,7 @@ Background parameters must be explicit. Learning rate is in `[0, 1]`; automatic 
 
 ## Algorithm development
 
-[Source layout](design.md#source-layout) lists module ownership. `ports.development.CenterAlgorithm` defines the center plugin (`start(registration)`, `process(step)`, `close()`), implemented by `reference.create_algorithm()`, `reference.create_epipolar_algorithm()` (production frontend), and `reference.create_voxel_cluster_algorithm()` (archived offline baseline) via `ReferenceFusionAlgorithm`. Pass `--epipolar-hungarian`, `--continuity-tracker`, `--postintersection`, or `--voxel-diagnostics` to `chongming-center-bus` as needed. For 5-axis Planar-Only and Spatial-Only competitor evaluation, use `scripts/benchmark_suite.py`; see [Benchmark Specification](benchmark-spec.md) and [Algorithm evaluation](algorithm-evaluation.md).
+[Source layout](design.md#source-layout) lists module ownership. `ports.development.CenterAlgorithm` defines the center plugin (`start(registration)`, `process(step)`, `close()`), implemented by `reference.create_algorithm()`, `reference.create_epipolar_algorithm()` (production frontend), and `reference.create_voxel_cluster_algorithm()` (archived offline baseline) via `ReferenceFusionAlgorithm`. Pass `--epipolar-hungarian`, `--continuity-tracker`, `--postintersection`, or `--voxel-diagnostics` to `chongming-center-bus` as needed. For 5-axis Planar-Only and Spatial-Only competitor evaluation, use `benchmarks/benchmark_suite.py`; see [Benchmark Specification](benchmark-spec.md) and [Algorithm evaluation](algorithm-evaluation.md).
 
 `composition/center.py::reference_policy()` builds default fusion policies for explicit search volumes, clock domains, and window widths.
 
@@ -284,8 +284,9 @@ In the CI shell (`nix develop --no-update-lock-file .#ci`, as used by `.github/w
 
 ```sh
 treefmt --no-cache --fail-on-change
-ruff check src tests scripts
+ruff check src tests scripts benchmarks sim
 uv run --frozen mypy src tests
+uv run --frozen mypy --explicit-package-bases benchmarks/benchmark_suite.py benchmarks/spatial_baselines/
 uv run --frozen python scripts/generate_proto.py --check
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
@@ -320,7 +321,7 @@ uv run --frozen python scripts/distribute.py check --output dist/release --rende
 
 Artifacts produced in the output directory:
 
-- Source archive (`sdist`, containing Python packages, `proto/`, `godot_producer/`, `crates/`, `Cargo.*`, tests, scripts, scenarios/policies, and docs).
+- Source archive (`sdist`, containing Python packages, `proto/`, `crates/`, `Cargo.*`, tests, `scripts/`, `benchmarks/`, `sim/`, and docs).
 - Wheel built from that source archive (`chongming`, `chongming_proto`, `chongming_scorer`, and bundled Godot Viewer files).
 - User archive (documentation, scenarios, sdist, wheel, and hashed `requirements.txt`).
 - `SHA256SUMS` for the four artifacts.
@@ -355,4 +356,4 @@ mkdir -p tmp
 nix build --no-update-lock-file .#hannover-500m --out-link tmp/hannover-500m-archive
 ```
 
-Use `scripts/pack_local_asset.py` for deterministic local `.tar.gz` archives. Do not commit local assets or experiment outputs into Git or release bundles.
+Use `sim/pack_local_asset.py` for deterministic local `.tar.gz` archives. Do not commit local assets or experiment outputs into Git or release bundles.

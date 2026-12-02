@@ -20,7 +20,7 @@ Evaluation uses exact exposure/reference times, including windows with no output
 
 The workbench and `WorkbenchMotionModule` share preprocessing, foreground extraction, morphology, optional occupancy filtering, component extraction, and Kalman tracking. Frame-difference policies use `algorithm_id=frame-difference-occupancy-v1`; MOG2 uses `mog2-workbench-v1`. Select these policies explicitly for modes 2 and 4. The legacy MOG2 detection module remains a separate reference implementation.
 
-The selected device configuration is [Hannover frame difference](../scenarios/policies/hannover_vision_inc26_dilate15.json). It is an explicit experiment policy, not a replacement for global defaults. Slider `Score Inc=26` means `score_increment=2.6`; `Score Decay=1` means `score_decay=0.1`; `Occ Dilate=15` sets occupancy dilation.
+The selected device configuration is [Hannover frame difference](../sim/scenarios/policies/hannover_vision_inc26_dilate15.json). It is an explicit experiment policy, not a replacement for global defaults. Slider `Score Inc=26` means `score_increment=2.6`; `Score Decay=1` means `score_decay=0.1`; `Occ Dilate=15` sets occupancy dilation.
 
 The first 15 seconds after each station's first main exposure are adaptive warmup. Frames still train the pipeline but do not contribute to quality metrics. This recording has 900 main frames per station, 451 excluded warmup frames and 449 scored frames.
 
@@ -39,7 +39,7 @@ Each frame uses maximum-cardinality one-to-one assignment, then minimum total er
 ```sh
 nix develop --no-update-lock-file --command uv run --frozen python -m chongming.evaluate_recording \
   results/hannover_vegetation_test_30s \
-  --policy scenarios/policies/hannover_vision_inc26_dilate15.json \
+  --policy sim/scenarios/policies/hannover_vision_inc26_dilate15.json \
   --size-k 0.5 --gate-px 10 --output results/device-example
 ```
 
@@ -66,7 +66,7 @@ MOG2 learns a mixture of Gaussian background components for each pixel. It produ
 
 The separate MOG2 window controls history, variance threshold, learning rate, and shadow detection. `MOG LR x10000=0` means automatic learning; n>=1 means `(n-1)/10000`. Only mask value 255 is foreground. The frame-difference `Threshold` slider does not control MOG2.
 
-The [manually tuned MOG2 policy](../scenarios/policies/hannover_mog2_occupancy_tuned_control.json) uses history 500, variance threshold 16, automatic learning, no shadow classification, occupancy enabled, and blob dilation 3. The selected frame-difference policy uses blob dilation 5. Therefore these are practical candidate configurations, not a single-factor ablation.
+The [manually tuned MOG2 policy](../sim/scenarios/policies/hannover_mog2_occupancy_tuned_control.json) uses history 500, variance threshold 16, automatic learning, no shadow classification, occupancy enabled, and blob dilation 3. The selected frame-difference policy uses blob dilation 5. Therefore these are practical candidate configurations, not a single-factor ablation.
 
 The final device scores were 95.33% recall / 96.60% precision for frame difference and 77.21% / 91.17% for tuned MOG2. MOG2 remains a workbench/offline control and is not selected for the current integrated configuration.
 
@@ -167,10 +167,10 @@ There is no 10 m floor. The voxel step and continuous-position accuracy are sepa
 
 ```sh
 nix develop --no-update-lock-file --command uv run --frozen python -m chongming.replay_center \
-  results/hannover_vegetation_test_30s --asset-root scenarios \
+  results/hannover_vegetation_test_30s --asset-root sim/scenarios \
   --postintersection --output results/center-ideal-example
 nix develop --no-update-lock-file --command uv run --frozen python -m chongming.evaluate_center \
-  results/center-ideal-example --asset-root scenarios --size-k 0.7 --miss-k 3 \
+  results/center-ideal-example --asset-root sim/scenarios --size-k 0.7 --miss-k 3 \
   --output results/center-ideal-score-example
 ```
 
@@ -186,7 +186,7 @@ Each group retains the raw unweighted fit, solver rank and conditioning, residua
 nix develop --no-update-lock-file --command uv run --frozen python -m chongming.diagnose_center \
   results/center-ideal-hannover-20261102 --output results/center-diagnostic-example
 nix develop --no-update-lock-file --command uv run --frozen python -m chongming.evaluate_center \
-  results/center-diagnostic-example --asset-root scenarios --size-k 0.7 --miss-k 3 \
+  results/center-diagnostic-example --asset-root sim/scenarios --size-k 0.7 --miss-k 3 \
   --diagnostic-raw --output results/center-raw-score-example
 ```
 
@@ -210,11 +210,11 @@ The experiment explicitly assumes isotropic original-image pixel standard deviat
 
 ```sh
 nix develop --no-update-lock-file --command uv run --frozen python -m chongming.replay_integrated \
-  results/hannover_vegetation_test_30s --asset-root scenarios \
-  --policy scenarios/policies/hannover_vision_inc26_dilate15.json --pixel-sigma-px 5 \
+  results/hannover_vegetation_test_30s --asset-root sim/scenarios \
+  --policy sim/scenarios/policies/hannover_vision_inc26_dilate15.json --pixel-sigma-px 5 \
   --output results/integrated-example
 nix develop --no-update-lock-file --command uv run --frozen python -m chongming.evaluate_center \
-  results/integrated-example/center --asset-root scenarios --size-k 0.7 --miss-k 3 \
+  results/integrated-example/center --asset-root sim/scenarios --size-k 0.7 --miss-k 3 \
   --warmup-s 15 --warmup-origin-ns 1000000 --output results/integrated-example/score
 nix develop --no-update-lock-file --command uv run --frozen python -m chongming.integrated_attribution \
   results/integrated-example/device results/integrated-example/center results/integrated-example/score \
@@ -238,7 +238,7 @@ nix develop --no-update-lock-file --command uv run --frozen python -m chongming.
   results/integrated-hannover-20261102/center-final --minimum-stations 3 \
   --output results/three-station-example
 nix develop --no-update-lock-file --command uv run --frozen python -m chongming.evaluate_center \
-  results/three-station-example --asset-root scenarios --size-k 0.7 --miss-k 3 \
+  results/three-station-example --asset-root sim/scenarios --size-k 0.7 --miss-k 3 \
   --minimum-stations 3 --warmup-s 15 --warmup-origin-ns 1000000 \
   --output results/three-station-score-example
 ```

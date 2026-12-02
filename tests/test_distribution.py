@@ -56,10 +56,11 @@ chongming-center-bus = "chongming.bus.center_process:main"
                 "src/chongming_scorer/__init__.py": b"",
                 "src/chongming_scorer/py.typed": b"",
                 "src/chongming_scorer/cli.py": b"def main(): pass\n",
-                "godot_producer/project.godot": b"config_version=5\n",
+                "sim/godot_producer/project.godot": b"config_version=5\n",
                 "crates/vswitch/Cargo.toml": b'[package]\nname = "vswitch"\nversion = "0.1.0"\n',
-                "scenarios/center_clean.json": b'{"scenario_id": "fixture"}\n',
-                "scenarios/assets/grid.json": b'{ "heights_m": [[0, 1], [2, 3]] }\n',
+                "benchmarks/benchmark_suite.py": b"# fixture\n",
+                "sim/scenarios/center_clean.json": b'{"scenario_id": "fixture"}\n',
+                "sim/scenarios/assets/grid.json": b'{ "heights_m": [[0, 1], [2, 3]] }\n',
             }
         )
         self.metadata_root = f"chongming-{self.version}.dist-info/"
@@ -118,7 +119,7 @@ chongming-center-bus = "chongming.bus.center_process:main"
             "docs/development.md",
             "docs/design.md",
             "docs/protocol.md",
-            "scenarios/assets/grid.json",
+            "sim/scenarios/assets/grid.json",
         ):
             self.assertEqual(bundle[name], self.sources[name])
         self.assertIn(self.paths["sdist"].name, bundle)
@@ -189,7 +190,7 @@ chongming-center-bus = "chongming.bus.center_process:main"
     def test_user_archive_cannot_change_assets_even_with_updated_outer_checksums(self) -> None:
         self.write_release()
         contents = bundle_contents(self.sources, self.paths)
-        contents["scenarios/assets/grid.json"] = b"{}"
+        contents["sim/scenarios/assets/grid.json"] = b"{}"
         write_bundle(self.paths["bundle"], self.root, contents)
         self.paths["checksums"].write_text(checksum_text(self.paths))
         with self.assertRaisesRegex(ValueError, "User archive differs"):
@@ -208,7 +209,7 @@ chongming-center-bus = "chongming.bus.center_process:main"
             check_contents(self.directory, self.version)
 
     def test_user_archive_is_deterministic(self) -> None:
-        contents = {"README.md": b"example\n", "scenarios/scene.json": b"{}\n"}
+        contents = {"README.md": b"example\n", "sim/scenarios/scene.json": b"{}\n"}
         write_bundle(self.paths["bundle"], self.root, contents)
         first = self.paths["bundle"].read_bytes()
         write_bundle(self.paths["bundle"], self.root, contents)

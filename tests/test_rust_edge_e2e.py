@@ -562,7 +562,7 @@ class RustEdgeFieldReplayTests(unittest.TestCase):
             )
             import_cmd = [
                 sys.executable,
-                str(ROOT / "scripts/import_mac_recording.py"),
+                str(ROOT / "benchmarks/importers/import_mac_recording.py"),
                 "--video",
                 str(mp4_det),
                 "--timestamps",
@@ -627,7 +627,7 @@ class RustEdgeFieldReplayTests(unittest.TestCase):
                         "--port",
                         port,
                         "--policy",
-                        str(ROOT / "scenarios/policies/field/mac_edge.json"),
+                        str(ROOT / "sim/scenarios/policies/field/mac_edge.json"),
                         "--warmup-hold-s",
                         "0",
                     ],

@@ -5,7 +5,7 @@ The current integrated configuration scores **89.38% recall, 98.52% precision an
 ## Conditions and scope
 
 - Data: `hannover_vegetation_test_30s`, three stations and 900 main frames per station. Existing recordings were reused. The scene includes vegetation and targets at different sizes, ranges and speeds.
-- Device: two-frame difference with occupancy filtering, using the [selected policy](../scenarios/policies/hannover_vision_inc26_dilate15.json). Score Inc=26 means increment 2.6; Score Decay=1 means decay 0.1; occupancy dilation is 15. MOG2 remains a control group.
+- Device: two-frame difference with occupancy filtering, using the [selected policy](../sim/scenarios/policies/hannover_vision_inc26_dilate15.json). Score Inc=26 means increment 2.6; Score Decay=1 means decay 0.1; occupancy dilation is 15. MOG2 remains a control group.
 - Center: independent-station voxel voting, exhaustive supported combinations, continuous geometry and 3 m complete-link deduplication. Voxel votes, association groups and geometry support all require at least three independent stations, without two-station fallback.
 - Uncertainty: known recorded calibration, explicitly assumed isotropic original-image pixel standard deviation 5 px, not an empirically calibrated covariance. Auxiliary camera calibration recognition is not evaluated.
 - Warmup: exclude 15 s from each station's first main exposure midpoint, epoch 1000000 ns. Device training still consumes warmup frames; their observations do not reach the center. Scoring uses 449 synchronous windows and 449 frames per station.

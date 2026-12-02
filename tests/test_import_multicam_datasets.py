@@ -10,8 +10,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from scripts.import_dpjait import load_dpjait_calibration, read_c3d_centroid_m
-from scripts.import_multicam_uav import (
+from benchmarks.importers.import_dpjait import load_dpjait_calibration, read_c3d_centroid_m
+from benchmarks.importers.import_multicam_uav import (
     load_extrinsics_npz,
     load_intrinsics_csv,
     load_timestamps_csv,
