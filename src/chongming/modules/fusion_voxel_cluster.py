@@ -1,4 +1,13 @@
-"""Three-step coarse-linear -> second-round target-voxel clustering -> greedy disjoint association."""
+"""Archived/benchmark-only voxel-voting association (coarse-linear -> target-voxel clustering).
+
+Excluded from the default online production Center assembly (see ``docs/design.md``):
+- Because Edge ``knn_fd + Occupancy + L1`` compresses raw foreground pixels into sparse
+  object-level rays (m ~ 1-200/station rather than m ~ 10^4 raw pixel rays), continuous
+  epipolar association (``EpipolarHungarianAssociationModule``) is faster, avoids ROI clipping
+  and grid discretization, and avoids the O(k^S) per-voxel Cartesian explosion under clutter.
+- Retained for offline benchmark comparison and future GPU/dense-ray research where parallel
+  voxel voting with non-combinatorial peak extraction remains applicable.
+"""
 
 from __future__ import annotations
 
