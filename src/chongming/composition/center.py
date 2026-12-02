@@ -9,6 +9,10 @@ from chongming.modules.fusion import CalibrationWeightingModule, DirectGeometryC
 from chongming.modules.fusion_association import CrossStationAssociationModule
 from chongming.modules.fusion_continuity import ContinuityPolicy, TemporalContinuityTrackingModule
 from chongming.modules.fusion_engine import CenterFusionModule
+from chongming.modules.fusion_epipolar import (
+    DirectEpipolarCandidateModule,
+    EpipolarHungarianAssociationModule,
+)
 from chongming.modules.fusion_geometry import (
     CandidateGenerationModule,
     GeometryRefinementModule,
@@ -39,9 +43,12 @@ class CenterAssembly:
     windows: EventWindowModule
     voxels: VoxelCandidateModule
     direct_candidates: DirectGeometryCandidateModule
-    candidates: CandidateGenerationModule
+    candidates: CandidateGenerationModule | DirectEpipolarCandidateModule
     association: (
-        CrossStationAssociationModule | ExhaustiveAssociationModule | VoxelClusterAssociationModule
+        CrossStationAssociationModule
+        | ExhaustiveAssociationModule
+        | VoxelClusterAssociationModule
+        | EpipolarHungarianAssociationModule
     )
     weights: CalibrationWeightingModule
     geometry: GeometryRefinementModule
@@ -144,13 +151,14 @@ def declare_center(
     voxel_diagnostics: VoxelDiagnostics | None = None,
     postintersection: bool = False,
     voxel_cluster: bool = False,
+    epipolar_hungarian: bool = False,
     continuity_tracker: bool = False,
     continuity_policy: ContinuityPolicy | None = None,
 ) -> tuple[CenterAssembly, tuple[ModuleBinding, ...]]:
     """Construct every center stage; never read a scenario or start business work."""
-    if postintersection and voxel_cluster:
+    if sum((postintersection, voxel_cluster, epipolar_hungarian)) > 1:
         raise ValueError(
-            "postintersection and voxel_cluster association modes are mutually exclusive"
+            "postintersection, voxel_cluster, and epipolar_hungarian association modes are mutually exclusive"
         )
     if (
         policy.admission.world_frame_id != policy.candidates.search.world_frame_id
@@ -181,9 +189,19 @@ def declare_center(
         diagnostics=voxel_diagnostics,
     )
     direct = DirectGeometryCandidateModule(search=policy.candidates.search)
-    candidates = CandidateGenerationModule(policy=policy.candidates, voxel=voxels, direct=direct)
+    candidates: CandidateGenerationModule | DirectEpipolarCandidateModule = (
+        DirectEpipolarCandidateModule(
+            search=policy.candidates.search,
+            minimum_independent_stations=policy.association.minimum_independent_stations,
+        )
+        if epipolar_hungarian
+        else CandidateGenerationModule(policy=policy.candidates, voxel=voxels, direct=direct)
+    )
     association: (
-        CrossStationAssociationModule | ExhaustiveAssociationModule | VoxelClusterAssociationModule
+        CrossStationAssociationModule
+        | ExhaustiveAssociationModule
+        | VoxelClusterAssociationModule
+        | EpipolarHungarianAssociationModule
     ) = (
         ExhaustiveAssociationModule(minimum_stations=policy.geometry.minimum_independent_stations)
         if postintersection
@@ -191,6 +209,8 @@ def declare_center(
             policy=policy.association, motion_policy=policy.geometry, weights=weights
         )
         if voxel_cluster
+        else EpipolarHungarianAssociationModule(policy=policy.association)
+        if epipolar_hungarian
         else CrossStationAssociationModule(
             policy=policy.association, motion_policy=policy.geometry, weights=weights
         )

@@ -274,7 +274,7 @@ Background parameters must be explicit. Learning rate is in `[0, 1]`; automatic 
 
 ## Algorithm development
 
-[Source layout](design.md#source-layout) lists module ownership. `ports.development.CenterAlgorithm` defines the center plugin (`start(registration)`, `process(step)`, `close()`), implemented by `reference.create_algorithm()` (`ReferenceFusionAlgorithm`). Pass `--voxel-cluster`, `--postintersection`, or `--voxel-diagnostics` to `chongming-center-bus` as needed; see [Algorithm evaluation](algorithm-evaluation.md).
+[Source layout](design.md#source-layout) lists module ownership. `ports.development.CenterAlgorithm` defines the center plugin (`start(registration)`, `process(step)`, `close()`), implemented by `reference.create_algorithm()`, `reference.create_voxel_cluster_algorithm()`, and `reference.create_epipolar_algorithm()` (`ReferenceFusionAlgorithm`). Pass `--voxel-cluster`, `--continuity-tracker`, `--postintersection`, or `--voxel-diagnostics` to `chongming-center-bus` as needed. For 5-axis Planar-Only and Spatial-Only competitor evaluation, use `scripts/benchmark_suite.py`; see [Benchmark Specification](benchmark-spec.md) and [Algorithm evaluation](algorithm-evaluation.md).
 
 `composition/center.py::reference_policy()` builds default fusion policies for explicit search volumes, clock domains, and window widths.
 

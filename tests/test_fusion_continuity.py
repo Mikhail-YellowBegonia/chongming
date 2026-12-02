@@ -177,6 +177,24 @@ class TemporalContinuityTrackingTests(unittest.TestCase):
         self.assertEqual(len(e_del), 1)
         self.assertEqual(e_del[0].lifecycle, m.TrackLifecycle.DELETED)
 
+    def test_cv_kalman_estimates_velocity_and_separates_two_targets(self) -> None:
+        tracker = self._make_tracker(ContinuityPolicy(confirmation_count=3, association_gate_m=2.0))
+        dt = 50_000_000  # 0.05 s
+        for i in range(5):
+            t_ns = (i + 1) * dt
+            m_a = _meas(f"a{i}", t_ns, (0.5 * i, 0.0, 2.0), ("s1", "s2", "s3"))
+            m_b = _meas(f"b{i}", t_ns, (0.0, 0.5 * i + 3.0, 2.0), ("s1", "s2", "s3"))
+            evs = tracker.update((m_a, m_b), "clock-1", t_ns)
+            self.assertEqual(len(evs), 2)
+        confirmed = [e for e in evs if e.lifecycle is m.TrackLifecycle.CONFIRMED]
+        self.assertEqual(len(confirmed), 2)
+        for ev in confirmed:
+            self.assertIsNotNone(ev.velocity_enu_mps)
+            self.assertIsNotNone(ev.conditional_state_covariance)
+            assert ev.velocity_enu_mps is not None
+            speed = sum(v * v for v in ev.velocity_enu_mps) ** 0.5
+            self.assertGreater(speed, 5.0)  # true speed is 10.0 m/s
+
 
 if __name__ == "__main__":
     unittest.main()

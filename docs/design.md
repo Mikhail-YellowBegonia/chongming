@@ -26,14 +26,14 @@ Test Scene ---> V-Switch Replay (Lock-Step / Wall-Clock) <---> Scorer (chongming
 
 Process responsibilities:
 
-| Component              | Ownership                                                                                        |
-| ---------------------- | ------------------------------------------------------------------------------------------------ |
-| `Godot Producer`       | Scene authoring/presets, 64-bit kinematics, truth, physics raycast occlusion, raw RGB8 rendering |
-| `V-Switch` (`vswitch`) | TCP hub, `Test Scene` recording, Lock-Step / Wall-Clock replay, live relay, Run Output `.pb.zst` |
-| `chongming-edge`       | Auxiliary calibration, main image detection, 2D tracking, tangent-Gaussian ray generation        |
-| `chongming-center-bus` | Event admission, capture-clock windows, coarse voxel search, association, GLS geometry, tracking |
-| `chongming-scorer`     | Offline and online evaluation (`DetectionMetrics`, `CenterSizeMetrics`, timing, attribution)     |
-| `Godot Viewer`         | Passive `chongming-viewer-v1` TCP display client (`--viewer <host:port>`)                        |
+| Component              | Ownership                                                                                                        |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `Godot Producer`       | Scene authoring/presets, 64-bit kinematics, truth, physics raycast occlusion, raw RGB8 rendering                 |
+| `V-Switch` (`vswitch`) | TCP hub, `Test Scene` recording, Lock-Step / Wall-Clock replay, live relay, Run Output `.pb.zst`                 |
+| `chongming-edge`       | Auxiliary calibration, main image detection, 2D tracking, tangent-Gaussian ray generation                        |
+| `chongming-center-bus` | Event admission, capture-clock windows, voxel or epipolar association, Huber/GLS geometry, 3D CV Kalman tracking |
+| `chongming-scorer`     | Offline and online evaluation (`DetectionMetrics`, `CenterSizeMetrics`, timing, attribution)                     |
+| `Godot Viewer`         | Passive `chongming-viewer-v1` TCP display client (`--viewer <host:port>`)                                        |
 
 Wire protocols and `.pb.zst` package formats are specified in [Wire Protocol and Storage Specification](protocol.md).
 
@@ -109,7 +109,13 @@ Python `EdgeProcess` (`chongming-edge`) and Rust `EdgeProcess` (`crates/edge`) s
 
 `MotionDetectionModule` converts images to grayscale and applies MOG2 (mask value 255 -> 8-connected components). `Tracking2DModule` uses constant-velocity prediction and distance-ordered greedy assignment.
 
-The explicit `FrameDifferencePolicy` / `KalmanTrackingPolicy` selects `WorkbenchMotionModule` and `WorkbenchTrackingModule`, sharing frame difference, optional MOG2 or pinned ViBe, occupancy filtering, and Kalman tracking with `chongming.vision`. See [Algorithm evaluation](algorithm-evaluation.md).
+The explicit `FrameDifferencePolicy` / `KalmanTrackingPolicy` selects `WorkbenchMotionModule` and `WorkbenchTrackingModule` (and the matching Rust `WorkbenchDetector` / `KalmanTracker2D` in `crates/edge`), supporting:
+
+- `knn_fd` (recommended open-set mode): 3-channel color KNN background subtraction (`history=100`, `dist2_threshold=400`, `downsample_factor=2`) OR-fused with an open-loop whole-frame floating-threshold frame difference (`mean + 8σ`, clamped to `[10, 40]`, EMA `0.9/0.1`, decoupled from the occupancy mask to prevent feedback oscillation).
+- `knn`, `two_frame`, `three_frame`, `five_frame`, `mog2`, and pinned external `vibe`.
+- Post-processing: occupancy-history suppression (`OccupancyFilterStage`) and single-pass L1 radius-subtracted blob clustering (`blob_merge_gap_px`), which merges fragmented multi-rotor blobs without reviving sub-threshold noise.
+
+Edge detection stays open-set and CPU-only rather than running dense full-frame neural object detectors; any future semantic classification is intended for Center on low-frequency crops of confirmed tracks. See [Planar Tuning Summary](planar-tuning-summary.md) and [Planar Benchmark Report](planar-benchmark-report.md).
 
 ### Auxiliary calibration
 
@@ -130,8 +136,8 @@ Failed recognition transitions solutions from `VALID` -> `FROZEN` -> `STALE`, re
 `CenterProcess` wraps `ReferenceFusionAlgorithm` over `V-Switch`:
 
 ```text
-Admission -> exposure window -> voxel candidates -> cross-station association
-          -> continuous position estimate -> track update
+Admission -> exposure window -> candidates (voxel or direct) -> cross-station association
+          -> Huber/GLS continuous position estimate -> 3D CV Kalman track update
 ```
 
 ### Admission and windows
@@ -140,14 +146,16 @@ Registries store immutable station configs and calibration solutions. Exposure m
 
 ### Candidates, association, geometry, and tracking
 
-- Coarse voxel search clips forward rays to `VoxelSearchSpec` and counts distinct supporting stations per cell.
-- Cross-station association supports three modes:
-  - Default (`CrossStationAssociationModule`): groups at most one ray per station via exclusive assignment.
-  - `--voxel-cluster` (`VoxelClusterAssociationModule`): evaluates unique cross-station subsets with a closed-form 3x3 linear gate, votes valid coarse intersections into their owning target voxel, and greedily selects disjoint winners with optional `merge_distance_m` post-merge for grid-boundary splits.
-  - `--postintersection` (`ExhaustiveAssociationModule`): enumerates subsets with 3 m complete-link deduplication.
-- Station-count geometry: two stations meet the mathematical triangulation minimum (1 redundant degree of freedom) and remain prone to single-window accidental ghost intersections; practical deployment recommends at least three non-coplanar or wide-baseline stations (3+ redundant degrees of freedom). Temporal-continuity post-processing is planned to further suppress transient ghosts.
-- Generalized least squares fits transverse planes `C_perp = d^2 C_angle + T C_origin T.T` with optional Huber loss; exact zero-covariance directions act as hard constraints.
-- Constant-velocity Kalman tracking (`[E, N, U, vE, vN, vU]`) aligns asynchronous measurements via `[I B]` motion-alignment evidence without double-counting prior velocity, and clamps position variances to at least `25 m^2`.
+Center treats spatial partitioning density $n$ as a unified trade-off between steady-state speed ($n \to 1$) and high-clutter load shedding ($n > 1$), maintaining two coexisting association frontends over the same refinement and tracking pipeline:
+
+- `EpipolarHungarianAssociationModule` (`create_epipolar_algorithm()`, $n \to 1$): skips voxel-grid discretization via `DirectEpipolarCandidateModule`, computes pairwise epipolar skew distances, runs sparse connected-component Hungarian matching and cycle-consistent clique extraction with 3D deduplication, and attaches track priors for intra-window motion alignment. It has no ROI bounding-box limit and is fastest on clean Edge streams and wide outdoor airspace.
+- `VoxelClusterAssociationModule` (`--voxel-cluster` / `create_voxel_cluster_algorithm()`, $n > 1$): clips forward rays to `VoxelSearchSpec` (Step 1), evaluates unique cross-station subsets with a closed-form 3x3 linear gate and votes valid coarse intersections into their owning target voxel with disjoint selection and optional `merge_distance_m` post-merge (Step 2), and refines winners (Step 3). It provides linear-in-ray clutter shielding and fallback safety when per-station ray counts spike.
+- Legacy/baseline modes: `CrossStationAssociationModule` (default exclusive assignment) and `--postintersection` (`ExhaustiveAssociationModule`, 3 m complete-link deduplication).
+- Station-count geometry: two stations meet the mathematical triangulation minimum (1 redundant degree of freedom) and are prone to single-window ghost intersections; default deployment recommends at least three stations for track seeding while permitting tight-gate 2-station continuation on already-confirmed tracks.
+- `GeometryRefinementModule` fits transverse planes `C_perp = d^2 C_angle + T C_origin T.T` with calibrated GLS (`least_squares`) or block Huber IRLS (`huber`) to downweight single-station outlier rays; exact zero-covariance directions act as hard constraints.
+- Tracking supports two backends:
+  - `TemporalContinuityTrackingModule` (`--continuity-tracker`): 6-state 3D constant-velocity Kalman filter (`[E, N, U, vE, vN, vU]`) with Mahalanobis + Euclidean gated Hungarian matching, Joseph-form covariance updates fusing upstream 3x3 geometry covariances, strict `min_seed_stations` seeding, tighter `two_station_gate_m` continuation on confirmed/coasting tracks, and zero coasting position emissions.
+  - `CenterTrackingModule` (default reference tracker): aligns asynchronous measurements via `[I B]` motion-alignment evidence without double-counting prior velocity.
 
 ## Rendering and display
 

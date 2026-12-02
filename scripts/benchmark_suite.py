@@ -8,11 +8,17 @@ import json
 import math
 import re
 import resource
+import sys
 import time
 from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+
+if __package__ in (None, ""):
+    _REPO_ROOT = Path(__file__).resolve().parent.parent
+    if str(_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_REPO_ROOT))
 
 import cv2
 import numpy as np
@@ -35,8 +41,20 @@ from chongming.contracts.model import (
     VoxelSearchSpec,
 )
 from chongming.modules.fusion_continuity import ContinuityPolicy
-from chongming.reference import create_voxel_cluster_algorithm
+from chongming.reference import create_epipolar_algorithm, create_voxel_cluster_algorithm
 from chongming_scorer.storage import RunOutputPackage, TestScenePackage
+from scripts.spatial_baselines import (
+    EpipolarHungarianBAKalmanTracker,
+    RansacRayVotingTracker,
+    SpatialWindowTracker,
+    TriangulateJPDA3DTracker,
+)
+
+SPATIAL_TRACKER_REGISTRY: dict[str, type[SpatialWindowTracker]] = {
+    "epipolar-hungarian-ba-kalman": EpipolarHungarianBAKalmanTracker,
+    "triangulate-jpda-3d": TriangulateJPDA3DTracker,
+    "ransac-ray-voting": RansacRayVotingTracker,
+}
 
 SRC_IDX_RE = re.compile(r":src(\d+):f(\d+)$")
 
@@ -461,8 +479,21 @@ def run_spatial_only(
             win_lat_ms.append((time.perf_counter() - tw0) * 1000.0)
             n_win += 1
             preds_by_ns[t_ns].extend(sols)
-    elif spatial_method in ("voxel-cluster-continuity", "voxel-cluster-raw"):
-        use_cont = spatial_method == "voxel-cluster-continuity"
+    elif spatial_method in SPATIAL_TRACKER_REGISTRY:
+        tracker = SPATIAL_TRACKER_REGISTRY[spatial_method](stations)
+        for t_ns in sorted(rays_by_ns):
+            tw0 = time.perf_counter()
+            sols = tracker.step(t_ns, rays_by_ns[t_ns])
+            win_lat_ms.append((time.perf_counter() - tw0) * 1000.0)
+            n_win += 1
+            preds_by_ns[t_ns].extend(sols)
+    elif spatial_method in (
+        "voxel-cluster-continuity",
+        "voxel-cluster-raw",
+        "epipolar-center-continuity",
+    ):
+        use_cont = spatial_method in ("voxel-cluster-continuity", "epipolar-center-continuity")
+        use_epipolar = spatial_method == "epipolar-center-continuity"
         min_st = 2 if use_cont else 3
         station_pos = np.array([s.main_camera_position_enu_m for s in stations], dtype=np.float64)
         lo = station_pos.min(axis=0) - np.array([2.0, 2.0, 1.0])
@@ -487,11 +518,25 @@ def run_spatial_only(
             association=replace(
                 base.association, minimum_independent_stations=min_st, spatial_gate_m=0.5
             ),
-            geometry=replace(base.geometry, minimum_independent_stations=min_st),
+            geometry=replace(
+                base.geometry,
+                minimum_independent_stations=min_st,
+                robust_loss_definition="huber"
+                if use_cont
+                else base.geometry.robust_loss_definition,
+                robust_loss_scale_sigma=2.5 if use_cont else base.geometry.robust_loss_scale_sigma,
+            ),
         )
-        algo = create_voxel_cluster_algorithm(
-            continuity_tracker=use_cont,
-            continuity_policy=ContinuityPolicy() if use_cont else None,
+        algo = (
+            create_epipolar_algorithm(
+                continuity_tracker=True,
+                continuity_policy=ContinuityPolicy(),
+            )
+            if use_epipolar
+            else create_voxel_cluster_algorithm(
+                continuity_tracker=use_cont,
+                continuity_policy=ContinuityPolicy() if use_cont else None,
+            )
         )
         algo.start(
             CenterRegistration(
@@ -632,8 +677,16 @@ def main() -> int:
     p_sp.add_argument("--scene-dir", type=Path, required=True)
     p_sp.add_argument("--run-dir", type=Path, required=True)
     p_sp.add_argument(
+        "--spatial-method",
         "--method",
-        choices=("voxel-cluster-continuity", "voxel-cluster-raw", "epipolar-dlt"),
+        dest="spatial_method",
+        choices=(
+            "voxel-cluster-continuity",
+            "voxel-cluster-raw",
+            "epipolar-center-continuity",
+            "epipolar-dlt",
+            *SPATIAL_TRACKER_REGISTRY.keys(),
+        ),
         default="voxel-cluster-continuity",
     )
     p_sp.add_argument("--warmup-ns", type=int, default=2_000_000_000)
@@ -654,7 +707,7 @@ def main() -> int:
         res = run_spatial_only(
             scene_dir=args.scene_dir,
             run_dir=args.run_dir,
-            spatial_method=args.method,
+            spatial_method=args.spatial_method,
             warmup_ns=args.warmup_ns,
             domain_prior=args.domain_prior,
         )
