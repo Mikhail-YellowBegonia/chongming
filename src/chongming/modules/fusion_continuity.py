@@ -440,16 +440,19 @@ class TemporalContinuityTrackingModule(ModuleShell):
             self._horizon_ns = event_time_ns
             return tuple(events)
 
+        all_matched_tids: set[m.TrackId] = set()
+        all_seeded_tids: set[m.TrackId] = set()
+        dup_seed_gate = min(self.policy.two_station_gate_m, 0.50)
+
         for t_ns in sorted(by_time):
             events.extend(self._retire_by_time(t_ns))
             obs_list = by_time[t_ns]
-            matched_tids: set[m.TrackId] = set()
             matched_obs: set[int] = set()
 
             predictions = {
                 tid: self._predict_state(tr, t_ns)
                 for tid, tr in self._tracks.items()
-                if t_ns > tr.last_time_ns
+                if t_ns > tr.last_time_ns and tid not in all_matched_tids
             }
 
             # Stage 1: Confirmed / Coasting tracks (may continue on >= 2 stations).
@@ -474,7 +477,7 @@ class TemporalContinuityTrackingModule(ModuleShell):
                     tid = confirmed_ids[row]
                     px, pp = predictions[tid]
                     meas, pos, r_mat, ref, n_st = obs_list[col]
-                    matched_tids.add(tid)
+                    all_matched_tids.add(tid)
                     matched_obs.add(col)
                     events.append(
                         self._assimilate(self._tracks[tid], px, pp, meas, pos, r_mat, ref, n_st)
@@ -505,17 +508,22 @@ class TemporalContinuityTrackingModule(ModuleShell):
                     col = rem_obs[c_idx]
                     px, pp = predictions[tid]
                     meas, pos, r_mat, ref, n_st = obs_list[col]
-                    matched_tids.add(tid)
+                    all_matched_tids.add(tid)
                     matched_obs.add(col)
                     events.append(
                         self._assimilate(self._tracks[tid], px, pp, meas, pos, r_mat, ref, n_st)
                     )
 
-            events.extend(self._handle_missed_tracks(matched_tids, t_ns))
-
-            # Stage 3: seed new TENTATIVE tracks ONLY from >= min_seed_stations observations.
+            # Stage 3: seed new TENTATIVE tracks ONLY from >= min_seed_stations observations
+            # that are not duplicates of an already active track.
+            active_positions = [tr.state[:3] for tr in self._tracks.values()]
             for oi, (meas, pos, r_mat, ref, n_st) in enumerate(obs_list):
                 if oi in matched_obs or n_st < self.policy.min_seed_stations:
+                    continue
+                if any(
+                    float(np.linalg.norm(pos - a_pos)) <= dup_seed_gate
+                    for a_pos in active_positions
+                ):
                     continue
                 tid = m.TrackId(f"{self.center_session_id}:track-{self._next_id}")
                 self._next_id += 1
@@ -540,10 +548,14 @@ class TemporalContinuityTrackingModule(ModuleShell):
                     lifecycle=lifecycle,
                 )
                 self._tracks[tid] = track
+                all_seeded_tids.add(tid)
+                active_positions.append(pos)
                 events.append(
                     self._event(track, t_ns, ("track_seeded",), (ref,), emit_position=True)
                 )
 
+        # Mark misses ONCE per window across all sub-timestamps.
+        events.extend(self._handle_missed_tracks(all_matched_tids | all_seeded_tids, event_time_ns))
         events.extend(self._retire_by_time(event_time_ns))
         self._horizon_ns = event_time_ns
         return tuple(events)
@@ -588,6 +600,6 @@ class TemporalContinuityTrackingModule(ModuleShell):
         self._check_time(event_clock.clock_domain_id, event_clock.event_time_ns)
         if event_clock.mapping_uncertainty_ns != 0:
             raise ValueError("tracking advancement requires exact consumed-window time")
-        events = self._handle_missed_tracks(set(), event_clock.event_time_ns)
+        events = self._retire_by_time(event_clock.event_time_ns)
         self._horizon_ns = event_clock.event_time_ns
         return tuple(events)

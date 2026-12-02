@@ -17,17 +17,20 @@ Test Scene or live cameras
 
 Virtual scene truth and sensor rendering live in `godot_producer/` and `Test Scene` packages. Online algorithm packages (`chongming`, `chongming-edge`, `chongming-center-bus`) consume ordinary frames, policies, and online events without importing truth schemas.
 
-Current code includes frame-difference and MOG2 detection (plus optional external ViBe), checkerboard auxiliary calibration, voxel candidate search, weighted position estimation, constant-velocity tracking, Lock-Step/Wall-Clock `V-Switch` replay, and independent size/range-aware scoring.
+Current code includes open-set Edge foreground detection (`knn_fd` 3-channel color KNN + floating-threshold frame difference, `knn`, `two_frame`, `mog2`, optional external ViBe) with occupancy filtering and single-pass L1 blob clustering in both Python and Rust, checkerboard auxiliary calibration, coexisting Center multi-view association (`VoxelCluster` spatial pruning and continuous `Epipolar-Hungarian` cliques), Huber/GLS geometry refinement, 6-state 3D CV Kalman temporal-continuity tracking, Lock-Step/Wall-Clock `V-Switch` replay, a 5-axis Planar/Spatial benchmark suite, and independent size/range-aware scoring.
 
 ## Documentation
 
-| Read                                 | Purpose                                                              |
-| ------------------------------------ | -------------------------------------------------------------------- |
-| [Introduction](docs/introduction.md) | Understand the project, components, and result limits                |
-| [Design](docs/design.md)             | Study the architecture, data contracts, and algorithms               |
-| [Development](docs/development.md)   | Install, record/replay scenes, run checks, and build local releases  |
-| [Wire Protocol](docs/protocol.md)    | Study the Protobuf bus, `.pb.zst` storage, and `chongming-viewer-v1` |
-| [Agent instructions](AGENTS.md)      | Follow repository rules when changing files                          |
+| Read                                                | Purpose                                                              |
+| --------------------------------------------------- | -------------------------------------------------------------------- |
+| [Introduction](docs/introduction.md)                | Understand the project, components, and result limits                |
+| [Design](docs/design.md)                            | Study the architecture, data contracts, and algorithms               |
+| [Development](docs/development.md)                  | Install, record/replay scenes, run checks, and build local releases  |
+| [Wire Protocol](docs/protocol.md)                   | Study the Protobuf bus, `.pb.zst` storage, and `chongming-viewer-v1` |
+| [Benchmark Spec](docs/benchmark-spec.md)            | 5-axis Planar/Spatial optical benchmark protocol                     |
+| [Planar Tuning](docs/planar-tuning-summary.md)      | Edge `knn_fd` + occupancy + L1 clustering tuning summary             |
+| [Planar Benchmark](docs/planar-benchmark-report.md) | 5-axis Planar comparison vs. classical and neural (YOLO/SAHI) peers  |
+| [Agent instructions](AGENTS.md)                     | Follow repository rules when changing files                          |
 
 ## Start
 

@@ -41,7 +41,7 @@ from chongming.contracts.model import (
     VoxelSearchSpec,
 )
 from chongming.modules.fusion_continuity import ContinuityPolicy
-from chongming.reference import create_voxel_cluster_algorithm
+from chongming.reference import create_epipolar_algorithm, create_voxel_cluster_algorithm
 from chongming_scorer.storage import RunOutputPackage, TestScenePackage
 from scripts.spatial_baselines import (
     EpipolarHungarianBAKalmanTracker,
@@ -487,8 +487,13 @@ def run_spatial_only(
             win_lat_ms.append((time.perf_counter() - tw0) * 1000.0)
             n_win += 1
             preds_by_ns[t_ns].extend(sols)
-    elif spatial_method in ("voxel-cluster-continuity", "voxel-cluster-raw"):
-        use_cont = spatial_method == "voxel-cluster-continuity"
+    elif spatial_method in (
+        "voxel-cluster-continuity",
+        "voxel-cluster-raw",
+        "epipolar-center-continuity",
+    ):
+        use_cont = spatial_method in ("voxel-cluster-continuity", "epipolar-center-continuity")
+        use_epipolar = spatial_method == "epipolar-center-continuity"
         min_st = 2 if use_cont else 3
         station_pos = np.array([s.main_camera_position_enu_m for s in stations], dtype=np.float64)
         lo = station_pos.min(axis=0) - np.array([2.0, 2.0, 1.0])
@@ -522,9 +527,16 @@ def run_spatial_only(
                 robust_loss_scale_sigma=2.5 if use_cont else base.geometry.robust_loss_scale_sigma,
             ),
         )
-        algo = create_voxel_cluster_algorithm(
-            continuity_tracker=use_cont,
-            continuity_policy=ContinuityPolicy() if use_cont else None,
+        algo = (
+            create_epipolar_algorithm(
+                continuity_tracker=True,
+                continuity_policy=ContinuityPolicy(),
+            )
+            if use_epipolar
+            else create_voxel_cluster_algorithm(
+                continuity_tracker=use_cont,
+                continuity_policy=ContinuityPolicy() if use_cont else None,
+            )
         )
         algo.start(
             CenterRegistration(
@@ -671,6 +683,7 @@ def main() -> int:
         choices=(
             "voxel-cluster-continuity",
             "voxel-cluster-raw",
+            "epipolar-center-continuity",
             "epipolar-dlt",
             *SPATIAL_TRACKER_REGISTRY.keys(),
         ),

@@ -55,13 +55,17 @@ class ReferenceFusionAlgorithm:
         *,
         postintersection: bool = False,
         voxel_cluster: bool = False,
+        epipolar_hungarian: bool = False,
         continuity_tracker: bool = False,
         continuity_policy: ContinuityPolicy | None = None,
     ) -> None:
-        if postintersection and voxel_cluster:
-            raise ValueError("postintersection and voxel_cluster are mutually exclusive")
+        if sum((postintersection, voxel_cluster, epipolar_hungarian)) > 1:
+            raise ValueError(
+                "postintersection, voxel_cluster, and epipolar_hungarian are mutually exclusive"
+            )
         self.postintersection = postintersection
         self.voxel_cluster = voxel_cluster
+        self.epipolar_hungarian = epipolar_hungarian
         self.continuity_tracker = continuity_tracker
         self.continuity_policy = continuity_policy
         self.voxel_diagnostics = VoxelDiagnostics()
@@ -81,6 +85,7 @@ class ReferenceFusionAlgorithm:
             voxel_diagnostics=self.voxel_diagnostics,
             postintersection=self.postintersection,
             voxel_cluster=self.voxel_cluster,
+            epipolar_hungarian=self.epipolar_hungarian,
             continuity_tracker=self.continuity_tracker,
             continuity_policy=self.continuity_policy,
         )
@@ -145,6 +150,19 @@ def create_voxel_cluster_algorithm(
     """Three-step coarse-linear -> second-round target-voxel clustering -> GLS refinement."""
     return ReferenceFusionAlgorithm(
         voxel_cluster=True,
+        continuity_tracker=continuity_tracker,
+        continuity_policy=continuity_policy,
+    )
+
+
+def create_epipolar_algorithm(
+    *,
+    continuity_tracker: bool = True,
+    continuity_policy: ContinuityPolicy | None = None,
+) -> ReferenceFusionAlgorithm:
+    """Continuous n -> 1 sparse epipolar-Hungarian cliques -> Huber IRLS -> 3D CV Kalman."""
+    return ReferenceFusionAlgorithm(
+        epipolar_hungarian=True,
         continuity_tracker=continuity_tracker,
         continuity_policy=continuity_policy,
     )
