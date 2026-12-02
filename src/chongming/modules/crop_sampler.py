@@ -111,7 +111,7 @@ class EdgeCropSampler:
             for obs in detections.observations
             if obs.local_track_id is not None
         }
-        candidates: list[tuple[int, str, m.RayEvent, m.Observation2D]] = []
+        candidates: list[tuple[int, int, float, str, m.RayEvent, m.Observation2D]] = []
         for idx, ray in enumerate(rays):
             obs: m.Observation2D | None = None
             if ray.local_track_id is not None:
@@ -123,21 +123,23 @@ class EdgeCropSampler:
             cx, cy = obs.centroid_px
             if ray.local_track_id is not None:
                 tkey = f"trk:{ray.local_track_id}"
+                has_quality = ray.track_quality is not None or obs.track_quality is not None
+                tier = 0 if has_quality else 1
             else:
                 tkey = f"cell:{int(cx // 64)}:{int(cy // 64)}"
+                tier = 2
             last_ns = self._last_crop_ns.get((sid, tkey))
             if last_ns is not None and (now_ns - last_ns) < self.policy.min_revisit_interval_ns:
                 continue
-            # Never sampled targets get priority -1 (oldest), otherwise sort by oldest last_ns.
-            priority = -1 if last_ns is None else last_ns
-            candidates.append((priority, tkey, ray, obs))
+            # Prefer confirmed/tracked targets first, then oldest-unvisited (LRU), then higher score.
+            lru_key = -1 if last_ns is None else last_ns
+            candidates.append((tier, lru_key, -float(obs.detection_score), tkey, ray, obs))
 
         if not candidates:
             return ()
 
-        # Pick the least-recently-sampled target (ties broken deterministically by tkey).
-        candidates.sort(key=lambda item: (item[0], item[1]))
-        _prio, tkey, ray, obs = candidates[0]
+        candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+        _tier, _prio, _neg_score, tkey, ray, obs = candidates[0]
 
         bgr = _image_plane_to_bgr(frame.image)
         img_h, img_w = bgr.shape[:2]

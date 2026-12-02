@@ -30,6 +30,7 @@ from chongming.modules.classification import (
     MockTargetClassifier,
     TrackClassificationPolicy,
 )
+from chongming.modules.yolo_classifier import OnnxYoloCropClassifier
 from chongming.ports.classification import TargetClassifier
 from chongming.reference import ReferenceFusionAlgorithm
 from chongming_proto.online import common_pb2, online_pb2
@@ -451,8 +452,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--continuity-tracker", action="store_true")
     parser.add_argument("--voxel-diagnostics", action="store_true")
     parser.add_argument("--enable-mock-classifier", action="store_true")
+    parser.add_argument("--yolo-onnx-model", type=Path, default=None)
+    parser.add_argument("--yolo-input-size", type=int, default=640)
     parser.add_argument("--timeout-s", type=float, default=30.0)
     args = parser.parse_args(argv)
+
+    if args.enable_mock_classifier and args.yolo_onnx_model is not None:
+        raise ValueError("--enable-mock-classifier and --yolo-onnx-model are mutually exclusive")
 
     policy = load_fusion_policy(args.policy)
     if args.timeout_basis is not None:
@@ -460,6 +466,14 @@ def main(argv: Sequence[str] | None = None) -> None:
             policy,
             windows=replace(policy.windows, timeout_basis=f.StreamTimeoutBasis(args.timeout_basis)),
         )
+
+    classifier: TargetClassifier | None = None
+    if args.yolo_onnx_model is not None:
+        classifier = OnnxYoloCropClassifier(
+            args.yolo_onnx_model, input_size=int(args.yolo_input_size)
+        )
+    elif args.enable_mock_classifier:
+        classifier = MockTargetClassifier()
 
     with OnlineBusClient(args.host, args.port, timeout_s=args.timeout_s) as client:
         process = CenterProcess(
@@ -472,7 +486,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             epipolar_hungarian=args.epipolar_hungarian,
             continuity_tracker=args.continuity_tracker,
             voxel_diagnostics_enabled=args.voxel_diagnostics,
-            classifier=MockTargetClassifier() if args.enable_mock_classifier else None,
+            classifier=classifier,
         )
         process.run()
 

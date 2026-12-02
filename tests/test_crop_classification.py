@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
 import numpy as np
 
@@ -19,6 +20,11 @@ from chongming.modules.classification import (
     TrackClassificationPolicy,
 )
 from chongming.modules.crop_sampler import CropUploadPolicy, EdgeCropSampler
+from chongming.modules.yolo_classifier import (
+    OnnxYoloCropClassifier,
+    _letterbox_bgr,
+    parse_yolo_crop_scores,
+)
 from chongming.ports.classification import ClassificationObservation
 
 
@@ -357,6 +363,65 @@ class TestCropAndClassificationPipeline(unittest.TestCase):
         assert obs is not None
         self.assertEqual(obs.label, "uav")
         self.assertAlmostEqual(obs.confidence, 0.85)
+
+    def test_yolo_letterbox_and_score_parser(self) -> None:
+        img = np.zeros((48, 96, 3), dtype=np.uint8)
+        lb = _letterbox_bgr(img, 64)
+        self.assertEqual(lb.shape, (64, 64, 3))
+
+        # 1-class (1, 5, 10) high-confidence UAV detection
+        raw_pos = np.zeros((1, 5, 10), dtype=np.float32)
+        raw_pos[0, 4, 3] = 0.88
+        lbl, conf, scores = parse_yolo_crop_scores(raw_pos, class_names=("uav",))
+        self.assertEqual(lbl, "uav")
+        self.assertAlmostEqual(conf, 0.88, places=4)
+        self.assertEqual(len(scores), 2)
+
+        # 1-class (1, 5, 10) background crop
+        raw_neg = np.zeros((1, 5, 10), dtype=np.float32)
+        raw_neg[0, 4, :] = 0.02
+        lbl_n, conf_n, _ = parse_yolo_crop_scores(raw_neg, class_names=("uav",))
+        self.assertEqual(lbl_n, "non_uav")
+        self.assertGreaterEqual(conf_n, 0.90)
+
+        # Multi-class (1, 7, 8)
+        raw_multi = np.zeros((1, 7, 8), dtype=np.float32)
+        raw_multi[0, 5, 2] = 0.78
+        lbl_m, conf_m, scores_m = parse_yolo_crop_scores(
+            raw_multi, class_names=("uav", "bird", "plane")
+        )
+        self.assertEqual(lbl_m, "bird")
+        self.assertGreater(conf_m, 0.5)
+        self.assertEqual(len(scores_m), 4)
+
+    def test_onnx_yolo_crop_classifier_smoke_when_local_model_present(self) -> None:
+        model_path = (
+            Path(__file__).resolve().parent.parent
+            / "external-projects"
+            / "benchmark-models"
+            / "yolo11n_drone.onnx"
+        )
+        if not model_path.is_file():
+            self.skipTest(f"local ONNX model not present: {model_path}")
+        clf = OnnxYoloCropClassifier(model_path, input_size=640, class_names=("uav",))
+        f1 = _dummy_frame("s1", 1, 1_000_000_000)
+        r1, o1 = _dummy_ray_and_obs(f1, 1, "t1", 90.0, 70.0)
+        (crop,) = EdgeCropSampler(CropUploadPolicy()).sample(
+            frame=f1,
+            detections=m.DetectionBatch(
+                main_frame_ref=o1.main_frame_ref,
+                capture_time=f1.capture_time,
+                processing_status=m.ProcessingStatus.PROCESSED,
+                observations=(o1,),
+                reason_codes=(),
+            ),
+            rays=(r1,),
+        )
+        obs = clf.classify(crop)
+        assert obs is not None
+        self.assertIn(obs.label, {"uav", "non_uav"})
+        self.assertGreater(obs.confidence, 0.0)
+        self.assertLessEqual(obs.confidence, 1.0)
 
 
 if __name__ == "__main__":
