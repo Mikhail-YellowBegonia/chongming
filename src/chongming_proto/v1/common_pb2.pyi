@@ -34,6 +34,7 @@ class EventType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     EVENT_TYPE_RAY: _ClassVar[EventType]
     EVENT_TYPE_CALIBRATION_STATE: _ClassVar[EventType]
     EVENT_TYPE_DIAGNOSTIC: _ClassVar[EventType]
+    EVENT_TYPE_TARGET_CROP: _ClassVar[EventType]
 
 class ProcessingStatus(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -106,6 +107,7 @@ EVENT_TYPE_UNSPECIFIED: EventType
 EVENT_TYPE_RAY: EventType
 EVENT_TYPE_CALIBRATION_STATE: EventType
 EVENT_TYPE_DIAGNOSTIC: EventType
+EVENT_TYPE_TARGET_CROP: EventType
 PROCESSING_STATUS_UNSPECIFIED: ProcessingStatus
 PROCESSING_STATUS_PROCESSED: ProcessingStatus
 PROCESSING_STATUS_FAILED: ProcessingStatus

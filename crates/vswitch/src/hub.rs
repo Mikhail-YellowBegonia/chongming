@@ -399,6 +399,12 @@ impl ReplayRuntime {
                     bus_message::Payload::DetectionBatch(_) => {
                         self.forward_to_scorers(&message);
                     }
+                    bus_message::Payload::TargetCrop(_) => {
+                        if self.mode == ReplayMode::Integrated {
+                            self.forward_to_centers(&message);
+                        }
+                        self.forward_to_scorers(&message);
+                    }
                     _ => {}
                 }
             }
@@ -1383,7 +1389,8 @@ pub async fn run_live_relay(
                                         let _ = viewer.publish(&mut frame);
                                     }
                                 }
-                                bus_message::Payload::ProgressReport(_) => {
+                                bus_message::Payload::ProgressReport(_)
+                                | bus_message::Payload::TargetCrop(_) => {
                                     for center in centers.values() {
                                         let _ = center.try_send((*message).clone());
                                     }

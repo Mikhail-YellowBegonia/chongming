@@ -299,6 +299,46 @@ message SparseVoxelGrid {
   repeated SparseVoxelCell cells = 7;
 }
 
+// Side-channel low-frequency target image crop uploaded by Edge for Center classification.
+// Anchored to a specific emitted RayEvent via related_ray_event_id so Center binds it to
+// the global 3D track_id without depending on Edge local_track_id continuity.
+message TargetCropEvent {
+  EventEnvelope envelope = 1;
+  EventId related_ray_event_id = 2;
+  string frame_id = 3;
+  CaptureTime capture_time = 4;
+  optional string local_track_id = 5;
+  uint32 crop_x_px = 6;
+  uint32 crop_y_px = 7;
+  uint32 crop_width_px = 8;
+  uint32 crop_height_px = 9;
+  uint32 encoded_width_px = 10;
+  uint32 encoded_height_px = 11;
+  string encoding = 12;
+  uint32 quality = 13;
+  bytes image_bytes = 14;
+}
+
+message ClassScore {
+  string label = 1;
+  double probability = 2;
+}
+
+// Low-frequency side-channel classification state emitted by Center for a global 3D track.
+message TrackClassificationEvent {
+  string center_session_id = 1;
+  string track_id = 2;
+  string clock_domain_id = 3;
+  int64 event_time_ns = 4;
+  string label = 5;
+  double confidence = 6;
+  bool confirmed = 7;
+  uint32 evidence_count = 8;
+  repeated ClassScore class_scores = 9;
+  repeated EventId source_crop_event_ids = 10;
+  string classifier_id = 11;
+}
+
 // Explicit completion watermark reported by Edge and Center.
 // V-Switch uses this to gate lock-step dispatch without changing business logic.
 message ProgressReport {
@@ -326,5 +366,7 @@ message BusMessage {
     TrackEvent track_event = 19;
     ProgressReport progress_report = 20;
     SparseVoxelGrid sparse_voxel_grid = 21;
+    TargetCropEvent target_crop = 22;
+    TrackClassificationEvent track_classification = 23;
   }
 }

@@ -14,6 +14,7 @@ from chongming.bus.codec import (
     progress_report_to_proto,
     station_config_from_proto,
     station_event_to_proto,
+    target_crop_event_to_proto,
 )
 from chongming.bus.frame_source import DecodedFrame, FrameSource, VirtualBusFrameSource
 from chongming.composition.station import StationAssembly, declare_station, validate_device_policy
@@ -21,6 +22,7 @@ from chongming.contracts import device as d
 from chongming.contracts import model as m
 from chongming.contracts.fusion import StationEventTimeProgress
 from chongming.contracts.json_codec import _decode, parse_json
+from chongming.modules.crop_sampler import CropUploadPolicy, EdgeCropSampler
 from chongming.modules.device import WARMUP_HOLD_NS
 from chongming.ports.lifecycle import ModuleBinding
 from chongming_proto.online import common_pb2, online_pb2
@@ -53,6 +55,7 @@ class EdgeProcess:
         local_configs: Mapping[m.StationId, m.StationConfig] | None = None,
         warmup_hold_ns: int = WARMUP_HOLD_NS,
         ffmpeg_bin: str | None = None,
+        crop_policy: CropUploadPolicy | None = None,
     ) -> None:
         if not policies:
             raise ValueError("EdgeProcess requires at least one station DevicePolicy")
@@ -77,6 +80,11 @@ class EdgeProcess:
         self._last_cal_seq: dict[m.StationId, int] = {}
         self._last_event_seq: dict[m.StationId, int] = {}
         self._last_capture: dict[m.StationId, m.CaptureTime] = {}
+        self._crop_sampler: EdgeCropSampler | None = (
+            EdgeCropSampler(crop_policy)
+            if crop_policy is not None and crop_policy.enabled
+            else None
+        )
         self._source: FrameSource = (
             source
             if source is not None
@@ -192,8 +200,18 @@ class EdgeProcess:
                 cv_duration_ns=cv_ns,
             )
         )
+        emitted_rays: list[m.RayEvent] = []
         for event in result.events:
             self._send_station_event(event)
+            if isinstance(event, m.RayEvent):
+                emitted_rays.append(event)
+        if self._crop_sampler is not None and emitted_rays:
+            for crop_event in self._crop_sampler.sample(
+                frame=frame,
+                detections=result.detections,
+                rays=tuple(emitted_rays),
+            ):
+                self.client.send_payload(target_crop=target_crop_event_to_proto(crop_event))
         self._last_capture[sid] = frame.capture_time
         self.client.send_payload(
             progress_report=progress_report_to_proto(
@@ -271,12 +289,29 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--session-id")
     parser.add_argument("--station-id", dest="station_ids", action="append")
     parser.add_argument("--warmup-hold-s", type=float, default=WARMUP_HOLD_NS / 1e9)
+    parser.add_argument("--enable-crop-upload", action="store_true")
+    parser.add_argument("--crop-rate-hz", type=float, default=2.0)
+    parser.add_argument("--crop-max-bytes-per-sec", type=int, default=16_384)
+    parser.add_argument("--crop-size-px", type=int, default=96)
+    parser.add_argument("--crop-jpeg-quality", type=int, default=75)
     parser.add_argument("--timeout-s", type=float, default=30.0)
     args = parser.parse_args(argv)
 
     if args.warmup_hold_s < 0:
         raise ValueError("warmup-hold-s must be non-negative")
     policies = load_device_policy_map(args.policy)
+    crop_policy = (
+        CropUploadPolicy(
+            enabled=True,
+            max_crops_per_sec=args.crop_rate_hz,
+            max_bytes_per_sec=args.crop_max_bytes_per_sec,
+            crop_size_px=args.crop_size_px,
+            source_crop_side_px=args.crop_size_px,
+            jpeg_quality=args.crop_jpeg_quality,
+        )
+        if args.enable_crop_upload
+        else None
+    )
 
     with OnlineBusClient(args.host, args.port, timeout_s=args.timeout_s) as client:
         process = EdgeProcess(
@@ -286,6 +321,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             session_id=args.session_id,
             station_ids=args.station_ids,
             warmup_hold_ns=round(args.warmup_hold_s * 1e9),
+            crop_policy=crop_policy,
         )
         process.run()
 

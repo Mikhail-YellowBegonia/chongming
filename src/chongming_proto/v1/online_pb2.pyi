@@ -523,6 +523,72 @@ class SparseVoxelGrid(_message.Message):
     cells: _containers.RepeatedCompositeFieldContainer[SparseVoxelCell]
     def __init__(self, center_session_id: _Optional[str] = ..., world_frame_id: _Optional[str] = ..., window_start_ns: _Optional[int] = ..., window_end_ns: _Optional[int] = ..., min_enu_m: _Optional[_Union[_common_pb2.Vec3, _Mapping]] = ..., step_enu_m: _Optional[_Union[_common_pb2.Vec3, _Mapping]] = ..., cells: _Optional[_Iterable[_Union[SparseVoxelCell, _Mapping]]] = ...) -> None: ...
 
+class TargetCropEvent(_message.Message):
+    __slots__ = ("envelope", "related_ray_event_id", "frame_id", "capture_time", "local_track_id", "crop_x_px", "crop_y_px", "crop_width_px", "crop_height_px", "encoded_width_px", "encoded_height_px", "encoding", "quality", "image_bytes")
+    ENVELOPE_FIELD_NUMBER: _ClassVar[int]
+    RELATED_RAY_EVENT_ID_FIELD_NUMBER: _ClassVar[int]
+    FRAME_ID_FIELD_NUMBER: _ClassVar[int]
+    CAPTURE_TIME_FIELD_NUMBER: _ClassVar[int]
+    LOCAL_TRACK_ID_FIELD_NUMBER: _ClassVar[int]
+    CROP_X_PX_FIELD_NUMBER: _ClassVar[int]
+    CROP_Y_PX_FIELD_NUMBER: _ClassVar[int]
+    CROP_WIDTH_PX_FIELD_NUMBER: _ClassVar[int]
+    CROP_HEIGHT_PX_FIELD_NUMBER: _ClassVar[int]
+    ENCODED_WIDTH_PX_FIELD_NUMBER: _ClassVar[int]
+    ENCODED_HEIGHT_PX_FIELD_NUMBER: _ClassVar[int]
+    ENCODING_FIELD_NUMBER: _ClassVar[int]
+    QUALITY_FIELD_NUMBER: _ClassVar[int]
+    IMAGE_BYTES_FIELD_NUMBER: _ClassVar[int]
+    envelope: _common_pb2.EventEnvelope
+    related_ray_event_id: _common_pb2.EventId
+    frame_id: str
+    capture_time: _common_pb2.CaptureTime
+    local_track_id: str
+    crop_x_px: int
+    crop_y_px: int
+    crop_width_px: int
+    crop_height_px: int
+    encoded_width_px: int
+    encoded_height_px: int
+    encoding: str
+    quality: int
+    image_bytes: bytes
+    def __init__(self, envelope: _Optional[_Union[_common_pb2.EventEnvelope, _Mapping]] = ..., related_ray_event_id: _Optional[_Union[_common_pb2.EventId, _Mapping]] = ..., frame_id: _Optional[str] = ..., capture_time: _Optional[_Union[_common_pb2.CaptureTime, _Mapping]] = ..., local_track_id: _Optional[str] = ..., crop_x_px: _Optional[int] = ..., crop_y_px: _Optional[int] = ..., crop_width_px: _Optional[int] = ..., crop_height_px: _Optional[int] = ..., encoded_width_px: _Optional[int] = ..., encoded_height_px: _Optional[int] = ..., encoding: _Optional[str] = ..., quality: _Optional[int] = ..., image_bytes: _Optional[bytes] = ...) -> None: ...
+
+class ClassScore(_message.Message):
+    __slots__ = ("label", "probability")
+    LABEL_FIELD_NUMBER: _ClassVar[int]
+    PROBABILITY_FIELD_NUMBER: _ClassVar[int]
+    label: str
+    probability: float
+    def __init__(self, label: _Optional[str] = ..., probability: _Optional[float] = ...) -> None: ...
+
+class TrackClassificationEvent(_message.Message):
+    __slots__ = ("center_session_id", "track_id", "clock_domain_id", "event_time_ns", "label", "confidence", "confirmed", "evidence_count", "class_scores", "source_crop_event_ids", "classifier_id")
+    CENTER_SESSION_ID_FIELD_NUMBER: _ClassVar[int]
+    TRACK_ID_FIELD_NUMBER: _ClassVar[int]
+    CLOCK_DOMAIN_ID_FIELD_NUMBER: _ClassVar[int]
+    EVENT_TIME_NS_FIELD_NUMBER: _ClassVar[int]
+    LABEL_FIELD_NUMBER: _ClassVar[int]
+    CONFIDENCE_FIELD_NUMBER: _ClassVar[int]
+    CONFIRMED_FIELD_NUMBER: _ClassVar[int]
+    EVIDENCE_COUNT_FIELD_NUMBER: _ClassVar[int]
+    CLASS_SCORES_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_CROP_EVENT_IDS_FIELD_NUMBER: _ClassVar[int]
+    CLASSIFIER_ID_FIELD_NUMBER: _ClassVar[int]
+    center_session_id: str
+    track_id: str
+    clock_domain_id: str
+    event_time_ns: int
+    label: str
+    confidence: float
+    confirmed: bool
+    evidence_count: int
+    class_scores: _containers.RepeatedCompositeFieldContainer[ClassScore]
+    source_crop_event_ids: _containers.RepeatedCompositeFieldContainer[_common_pb2.EventId]
+    classifier_id: str
+    def __init__(self, center_session_id: _Optional[str] = ..., track_id: _Optional[str] = ..., clock_domain_id: _Optional[str] = ..., event_time_ns: _Optional[int] = ..., label: _Optional[str] = ..., confidence: _Optional[float] = ..., confirmed: _Optional[bool] = ..., evidence_count: _Optional[int] = ..., class_scores: _Optional[_Iterable[_Union[ClassScore, _Mapping]]] = ..., source_crop_event_ids: _Optional[_Iterable[_Union[_common_pb2.EventId, _Mapping]]] = ..., classifier_id: _Optional[str] = ...) -> None: ...
+
 class ProgressReport(_message.Message):
     __slots__ = ("source_role", "source_id", "session_id", "completed_time_ns", "completed_sequence_no", "finite_end_reached")
     SOURCE_ROLE_FIELD_NUMBER: _ClassVar[int]
@@ -540,7 +606,7 @@ class ProgressReport(_message.Message):
     def __init__(self, source_role: _Optional[_Union[_common_pb2.ComponentRole, str]] = ..., source_id: _Optional[str] = ..., session_id: _Optional[str] = ..., completed_time_ns: _Optional[int] = ..., completed_sequence_no: _Optional[int] = ..., finite_end_reached: _Optional[bool] = ...) -> None: ...
 
 class BusMessage(_message.Message):
-    __slots__ = ("bus_sequence_no", "sent_wall_time_ns", "session_hello", "session_ack", "station_config", "video_packet", "detection_batch", "calibration_state", "ray_event", "diagnostic_event", "fusion_measurement", "track_event", "progress_report", "sparse_voxel_grid")
+    __slots__ = ("bus_sequence_no", "sent_wall_time_ns", "session_hello", "session_ack", "station_config", "video_packet", "detection_batch", "calibration_state", "ray_event", "diagnostic_event", "fusion_measurement", "track_event", "progress_report", "sparse_voxel_grid", "target_crop", "track_classification")
     BUS_SEQUENCE_NO_FIELD_NUMBER: _ClassVar[int]
     SENT_WALL_TIME_NS_FIELD_NUMBER: _ClassVar[int]
     SESSION_HELLO_FIELD_NUMBER: _ClassVar[int]
@@ -555,6 +621,8 @@ class BusMessage(_message.Message):
     TRACK_EVENT_FIELD_NUMBER: _ClassVar[int]
     PROGRESS_REPORT_FIELD_NUMBER: _ClassVar[int]
     SPARSE_VOXEL_GRID_FIELD_NUMBER: _ClassVar[int]
+    TARGET_CROP_FIELD_NUMBER: _ClassVar[int]
+    TRACK_CLASSIFICATION_FIELD_NUMBER: _ClassVar[int]
     bus_sequence_no: int
     sent_wall_time_ns: int
     session_hello: SessionHello
@@ -569,4 +637,6 @@ class BusMessage(_message.Message):
     track_event: TrackEvent
     progress_report: ProgressReport
     sparse_voxel_grid: SparseVoxelGrid
-    def __init__(self, bus_sequence_no: _Optional[int] = ..., sent_wall_time_ns: _Optional[int] = ..., session_hello: _Optional[_Union[SessionHello, _Mapping]] = ..., session_ack: _Optional[_Union[SessionAck, _Mapping]] = ..., station_config: _Optional[_Union[StationConfig, _Mapping]] = ..., video_packet: _Optional[_Union[FramedVideoPacket, _Mapping]] = ..., detection_batch: _Optional[_Union[DetectionBatch, _Mapping]] = ..., calibration_state: _Optional[_Union[CalibrationStateEvent, _Mapping]] = ..., ray_event: _Optional[_Union[RayEvent, _Mapping]] = ..., diagnostic_event: _Optional[_Union[DiagnosticEvent, _Mapping]] = ..., fusion_measurement: _Optional[_Union[FusionMeasurement, _Mapping]] = ..., track_event: _Optional[_Union[TrackEvent, _Mapping]] = ..., progress_report: _Optional[_Union[ProgressReport, _Mapping]] = ..., sparse_voxel_grid: _Optional[_Union[SparseVoxelGrid, _Mapping]] = ...) -> None: ...
+    target_crop: TargetCropEvent
+    track_classification: TrackClassificationEvent
+    def __init__(self, bus_sequence_no: _Optional[int] = ..., sent_wall_time_ns: _Optional[int] = ..., session_hello: _Optional[_Union[SessionHello, _Mapping]] = ..., session_ack: _Optional[_Union[SessionAck, _Mapping]] = ..., station_config: _Optional[_Union[StationConfig, _Mapping]] = ..., video_packet: _Optional[_Union[FramedVideoPacket, _Mapping]] = ..., detection_batch: _Optional[_Union[DetectionBatch, _Mapping]] = ..., calibration_state: _Optional[_Union[CalibrationStateEvent, _Mapping]] = ..., ray_event: _Optional[_Union[RayEvent, _Mapping]] = ..., diagnostic_event: _Optional[_Union[DiagnosticEvent, _Mapping]] = ..., fusion_measurement: _Optional[_Union[FusionMeasurement, _Mapping]] = ..., track_event: _Optional[_Union[TrackEvent, _Mapping]] = ..., progress_report: _Optional[_Union[ProgressReport, _Mapping]] = ..., sparse_voxel_grid: _Optional[_Union[SparseVoxelGrid, _Mapping]] = ..., target_crop: _Optional[_Union[TargetCropEvent, _Mapping]] = ..., track_classification: _Optional[_Union[TrackClassificationEvent, _Mapping]] = ...) -> None: ...
