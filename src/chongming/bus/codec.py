@@ -30,6 +30,7 @@ _EVENT_TYPE_TO_PB, _EVENT_TYPE_FROM_PB = _enum_pair(
         m.EventType.RAY: common_pb2.EVENT_TYPE_RAY,
         m.EventType.CALIBRATION_STATE: common_pb2.EVENT_TYPE_CALIBRATION_STATE,
         m.EventType.DIAGNOSTIC: common_pb2.EVENT_TYPE_DIAGNOSTIC,
+        m.EventType.TARGET_CROP: common_pb2.EVENT_TYPE_TARGET_CROP,
     },
     "EventType",
 )
@@ -1319,4 +1320,107 @@ def sparse_voxel_grid_from_proto(msg: online_pb2.SparseVoxelGrid) -> VoxelSpaceV
         voxel_step_enu_m=step_enu,
         scored_voxels=voxels,
         max_score=max((v.score for v in voxels), default=0),
+    )
+
+
+def target_crop_event_to_proto(event: m.TargetCropEvent) -> online_pb2.TargetCropEvent:
+    """Convert a TargetCropEvent into Protobuf."""
+    if not event.image_bytes:
+        raise ValueError("TargetCropEvent.image_bytes must be non-empty")
+    if (
+        event.crop_width_px <= 0
+        or event.crop_height_px <= 0
+        or event.encoded_width_px <= 0
+        or event.encoded_height_px <= 0
+    ):
+        raise ValueError("TargetCropEvent dimensions must be positive")
+    msg = online_pb2.TargetCropEvent(
+        envelope=_envelope_to_proto(event.envelope),
+        related_ray_event_id=_event_id_to_proto(event.related_ray_event_id),
+        frame_id=_non_empty(str(event.frame_id), "frame_id"),
+        capture_time=_capture_time_to_proto(event.capture_time),
+        crop_x_px=int(event.crop_x_px),
+        crop_y_px=int(event.crop_y_px),
+        crop_width_px=int(event.crop_width_px),
+        crop_height_px=int(event.crop_height_px),
+        encoded_width_px=int(event.encoded_width_px),
+        encoded_height_px=int(event.encoded_height_px),
+        encoding=_non_empty(event.encoding, "encoding"),
+        quality=int(event.quality),
+        image_bytes=bytes(event.image_bytes),
+    )
+    if event.local_track_id is not None:
+        msg.local_track_id = _non_empty(str(event.local_track_id), "local_track_id")
+    return msg
+
+
+def target_crop_event_from_proto(msg: online_pb2.TargetCropEvent) -> m.TargetCropEvent:
+    """Convert a Protobuf TargetCropEvent back into a contract dataclass."""
+    if not msg.image_bytes:
+        raise ValueError("TargetCropEvent.image_bytes must be non-empty")
+    return m.TargetCropEvent(
+        envelope=_envelope_from_proto(msg.envelope),
+        related_ray_event_id=_event_id_from_proto(msg.related_ray_event_id),
+        frame_id=m.FrameId(_non_empty(msg.frame_id, "frame_id")),
+        capture_time=_capture_time_from_proto(msg.capture_time),
+        local_track_id=(
+            m.LocalTrackId(_non_empty(msg.local_track_id, "local_track_id"))
+            if msg.HasField("local_track_id")
+            else None
+        ),
+        crop_x_px=int(msg.crop_x_px),
+        crop_y_px=int(msg.crop_y_px),
+        crop_width_px=int(msg.crop_width_px),
+        crop_height_px=int(msg.crop_height_px),
+        encoded_width_px=int(msg.encoded_width_px),
+        encoded_height_px=int(msg.encoded_height_px),
+        encoding=_non_empty(msg.encoding, "encoding"),
+        quality=int(msg.quality),
+        image_bytes=bytes(msg.image_bytes),
+    )
+
+
+def track_classification_event_to_proto(
+    event: m.TrackClassificationEvent,
+) -> online_pb2.TrackClassificationEvent:
+    """Convert a TrackClassificationEvent into Protobuf."""
+    return online_pb2.TrackClassificationEvent(
+        center_session_id=_non_empty(str(event.center_session_id), "center_session_id"),
+        track_id=_non_empty(str(event.track_id), "track_id"),
+        clock_domain_id=_non_empty(event.clock_domain_id, "clock_domain_id"),
+        event_time_ns=int(event.event_time_ns),
+        label=_non_empty(event.label, "label"),
+        confidence=float(event.confidence),
+        confirmed=bool(event.confirmed),
+        evidence_count=int(event.evidence_count),
+        class_scores=[
+            online_pb2.ClassScore(
+                label=_non_empty(cs.label, "label"), probability=float(cs.probability)
+            )
+            for cs in event.class_scores
+        ],
+        source_crop_event_ids=[_event_id_to_proto(eid) for eid in event.source_crop_event_ids],
+        classifier_id=_non_empty(event.classifier_id, "classifier_id"),
+    )
+
+
+def track_classification_event_from_proto(
+    msg: online_pb2.TrackClassificationEvent,
+) -> m.TrackClassificationEvent:
+    """Convert a Protobuf TrackClassificationEvent back into a contract dataclass."""
+    return m.TrackClassificationEvent(
+        center_session_id=m.SessionId(_non_empty(msg.center_session_id, "center_session_id")),
+        track_id=m.TrackId(_non_empty(msg.track_id, "track_id")),
+        clock_domain_id=_non_empty(msg.clock_domain_id, "clock_domain_id"),
+        event_time_ns=int(msg.event_time_ns),
+        label=_non_empty(msg.label, "label"),
+        confidence=float(msg.confidence),
+        confirmed=bool(msg.confirmed),
+        evidence_count=int(msg.evidence_count),
+        class_scores=tuple(
+            m.ClassScore(label=_non_empty(cs.label, "label"), probability=float(cs.probability))
+            for cs in msg.class_scores
+        ),
+        source_crop_event_ids=tuple(_event_id_from_proto(eid) for eid in msg.source_crop_event_ids),
+        classifier_id=_non_empty(msg.classifier_id, "classifier_id"),
     )

@@ -17,12 +17,20 @@ from chongming.bus.codec import (
     ray_event_from_proto,
     sparse_voxel_grid_to_proto,
     station_config_from_proto,
+    target_crop_event_from_proto,
+    track_classification_event_to_proto,
     track_event_to_proto,
 )
 from chongming.contracts import fusion as f
 from chongming.contracts import model as m
 from chongming.contracts.development import CenterInputStep, CenterRegistration
 from chongming.contracts.json_codec import _decode, parse_json
+from chongming.modules.classification import (
+    CenterTrackClassificationModule,
+    MockTargetClassifier,
+    TrackClassificationPolicy,
+)
+from chongming.ports.classification import TargetClassifier
 from chongming.reference import ReferenceFusionAlgorithm
 from chongming_proto.online import common_pb2, online_pb2
 
@@ -66,6 +74,8 @@ class CenterProcess:
         epipolar_hungarian: bool = False,
         continuity_tracker: bool = False,
         voxel_diagnostics_enabled: bool = False,
+        classifier: TargetClassifier | None = None,
+        classification_policy: TrackClassificationPolicy | None = None,
         started_at_ns: int = 0,
         wall_clock_ns: Callable[[], int] = time.time_ns,
     ) -> None:
@@ -104,6 +114,16 @@ class CenterProcess:
             continuity_tracker=continuity_tracker,
         )
         self._algorithm.voxel_diagnostics.enabled = voxel_diagnostics_enabled
+        self._classifier: CenterTrackClassificationModule | None = (
+            CenterTrackClassificationModule(
+                center_session_id=m.SessionId(session_id),
+                clock_domain_id=self.policy.windows.capture_clock_domain_id,
+                classifier=classifier,
+                policy=classification_policy,
+            )
+            if classifier is not None
+            else None
+        )
         self._started = False
         self._pending_station_configs: dict[m.StationId, m.StationConfig] = {}
         self._pending_messages: list[online_pb2.BusMessage] = []
@@ -188,6 +208,13 @@ class CenterProcess:
             self.client.send_payload(fusion_measurement=fusion_measurement_to_proto(measurement))
         for track in result.tracks:
             self.client.send_payload(track_event=track_event_to_proto(track))
+        if self._classifier is not None:
+            for cls_ev in self._classifier.observe_fusion_outputs(
+                result.measurements, result.tracks
+            ):
+                self.client.send_payload(
+                    track_classification=track_classification_event_to_proto(cls_ev)
+                )
 
         diag_snapshot = self._algorithm.voxel_diagnostics.snapshot
         diag_window = self._algorithm.voxel_diagnostics.window
@@ -230,7 +257,7 @@ class CenterProcess:
                 self._pending_station_configs[config.station_id] = config
                 self._station_configs[config.station_id] = config
                 return
-            if kind in {"calibration_state", "diagnostic_event"}:
+            if kind in {"calibration_state", "diagnostic_event", "target_crop"}:
                 self._pending_messages.append(msg)
                 return
             if kind == "ray_event":
@@ -347,6 +374,16 @@ class CenterProcess:
             )
             return
 
+        if kind == "target_crop":
+            if self._classifier is not None:
+                crop = target_crop_event_from_proto(msg.target_crop)
+                cls_ev = self._classifier.ingest_crop(crop)
+                if cls_ev is not None:
+                    self.client.send_payload(
+                        track_classification=track_classification_event_to_proto(cls_ev)
+                    )
+            return
+
         raise ValueError(f"unexpected BusMessage payload for CenterProcess: {kind!r}")
 
     def _emit_stream_end(self) -> None:
@@ -413,6 +450,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--epipolar-hungarian", action="store_true")
     parser.add_argument("--continuity-tracker", action="store_true")
     parser.add_argument("--voxel-diagnostics", action="store_true")
+    parser.add_argument("--enable-mock-classifier", action="store_true")
     parser.add_argument("--timeout-s", type=float, default=30.0)
     args = parser.parse_args(argv)
 
@@ -434,6 +472,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             epipolar_hungarian=args.epipolar_hungarian,
             continuity_tracker=args.continuity_tracker,
             voxel_diagnostics_enabled=args.voxel_diagnostics,
+            classifier=MockTargetClassifier() if args.enable_mock_classifier else None,
         )
         process.run()
 

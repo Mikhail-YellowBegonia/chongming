@@ -46,6 +46,7 @@ class EventType(StrEnum):
     RAY = "ray"
     CALIBRATION_STATE = "calibration_state"
     DIAGNOSTIC = "diagnostic"
+    TARGET_CROP = "target_crop"
 
 
 class ProcessingStatus(StrEnum):
@@ -560,3 +561,46 @@ class TrackEvent:
     conditional_state_covariance: Matrix6x6 | None
     source_measurement_refs: tuple[MeasurementRef, ...]
     reason_codes: tuple[str, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class TargetCropEvent:
+    """Side-channel low-frequency target crop anchored to an emitted RayEvent."""
+
+    envelope: EventEnvelope
+    related_ray_event_id: EventId
+    frame_id: FrameId
+    capture_time: CaptureTime
+    local_track_id: LocalTrackId | None
+    crop_x_px: int
+    crop_y_px: int
+    crop_width_px: int
+    crop_height_px: int
+    encoded_width_px: int
+    encoded_height_px: int
+    encoding: str
+    quality: int
+    image_bytes: bytes
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClassScore:
+    label: str
+    probability: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class TrackClassificationEvent:
+    """Low-frequency side-channel classification state emitted by Center for a global 3D track."""
+
+    center_session_id: SessionId
+    track_id: TrackId
+    clock_domain_id: str
+    event_time_ns: int
+    label: str
+    confidence: float
+    confirmed: bool
+    evidence_count: int
+    class_scores: tuple[ClassScore, ...]
+    source_crop_event_ids: tuple[EventId, ...]
+    classifier_id: str
