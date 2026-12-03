@@ -220,6 +220,8 @@ class MotionDetectionModule(ModuleShell):
                     and area > self.policy.maximum_component_area_px2
                 ):
                     continue
+                left = float(stats[label, cv2.CC_STAT_LEFT])
+                top = float(stats[label, cv2.CC_STAT_TOP])
                 width = int(stats[label, cv2.CC_STAT_WIDTH])
                 height = int(stats[label, cv2.CC_STAT_HEIGHT])
                 candidates.append(
@@ -228,6 +230,8 @@ class MotionDetectionModule(ModuleShell):
                         centroid_covariance_px2=None,
                         detection_score=area / (width * height),
                         detection_score_definition=FILL_RATIO_SCORE,
+                        bounding_box_px=(left, top, float(width), float(height)),
+                        area_px2=float(area),
                     )
                 )
         return d.Candidate2DBatch(
@@ -251,6 +255,9 @@ class _Track:
     velocity: m.Vec2Px | None = None
     consecutive_hits: int = 1
     confirmed: bool = False
+    lifetime_frames: int = 1
+    bounding_box_px: tuple[float, float, float, float] | None = None
+    area_px2: float | None = None
 
     def predict(self, time_ns: int) -> m.Vec2Px:
         if self.velocity is None:
@@ -333,6 +340,10 @@ class Tracking2DModule(ModuleShell):
             lifecycle=lifecycle,
             track_quality=min(1.0, track.consecutive_hits / self.policy.confirmation_frame_count),
             track_quality_definition=TRACK_QUALITY_SCORE,
+            bounding_box_px=track.bounding_box_px,
+            area_px2=track.area_px2,
+            lifetime_frames=track.lifetime_frames,
+            consecutive_hits=track.consecutive_hits,
         )
 
     def update(self, candidates: d.Candidate2DBatch) -> d.Tracking2DResult:
@@ -357,7 +368,8 @@ class Tracking2DModule(ModuleShell):
         for _, local_id, index in sorted(pairs):
             if local_id not in used and index not in assigned:
                 track = self._tracks[local_id]
-                centroid = candidates.candidates[index].centroid_px
+                candidate = candidates.candidates[index]
+                centroid = candidate.centroid_px
                 dt = (time_ns - track.time_ns) / 1e9
                 track.velocity = (
                     (centroid[0] - track.centroid[0]) / dt,
@@ -365,12 +377,16 @@ class Tracking2DModule(ModuleShell):
                 )
                 track.centroid, track.time_ns = centroid, time_ns
                 track.consecutive_hits += 1
+                track.lifetime_frames += 1
                 track.confirmed |= track.consecutive_hits >= self.policy.confirmation_frame_count
+                track.bounding_box_px = candidate.bounding_box_px
+                track.area_px2 = candidate.area_px2
                 used.add(local_id)
                 assigned[index] = track
         for local_id, track in self._tracks.items():
             if local_id not in used:
                 track.consecutive_hits = 0
+                track.lifetime_frames += 1
                 states.append(self._state(track, candidates, time_ns, "coasting"))
         observations = []
         for index, candidate in enumerate(candidates.candidates):
@@ -380,6 +396,8 @@ class Tracking2DModule(ModuleShell):
                     centroid=candidate.centroid_px,
                     time_ns=time_ns,
                     confirmed=self.policy.confirmation_frame_count == 1,
+                    bounding_box_px=candidate.bounding_box_px,
+                    area_px2=candidate.area_px2,
                 )
                 self._next_id += 1
                 self._tracks[track.local_id] = track

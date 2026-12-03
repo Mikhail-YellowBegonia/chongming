@@ -308,6 +308,13 @@ class WorkbenchMotionModule(ModuleShell):
                     1.0, blob.area_px2 / (blob.bounding_box[2] * blob.bounding_box[3])
                 ),
                 detection_score_definition=FILL_RATIO_SCORE,
+                bounding_box_px=(
+                    float(blob.bounding_box[0] * scale),
+                    float(blob.bounding_box[1] * scale),
+                    float(blob.bounding_box[2] * scale),
+                    float(blob.bounding_box[3] * scale),
+                ),
+                area_px2=float(blob.area_px2 * (scale * scale)),
             )
             for blob in context.blobs
         )
@@ -359,8 +366,10 @@ class WorkbenchTrackingModule(ModuleShell):
             frame=np.empty((0, 0, 3), dtype=np.uint8),
             timestamp=_midpoint(candidates.capture_time) / 1e9,
         )
-        context.blobs = [
-            Blob(
+        candidate_meta: dict[int, d.Candidate2D] = {}
+        blobs: list[Blob] = []
+        for c in candidates.candidates:
+            blob = Blob(
                 centroid_px=(
                     c.centroid_px[0] / self.image_scale,
                     c.centroid_px[1] / self.image_scale,
@@ -368,8 +377,9 @@ class WorkbenchTrackingModule(ModuleShell):
                 area_px2=c.detection_score,
                 bounding_box=(0, 0, 1, 1),
             )
-            for c in candidates.candidates
-        ]
+            blobs.append(blob)
+            candidate_meta[id(blob)] = c
+        context.blobs = blobs
         self.stage.process(context)
         observations = tuple(
             m.Observation2D(
@@ -388,25 +398,32 @@ class WorkbenchTrackingModule(ModuleShell):
             )
             for item in context.detections
         )
-        tracks = tuple(
-            d.Track2DState(
-                main_frame_ref=ref,
-                capture_time=candidates.capture_time,
-                local_track_id=m.LocalTrackId(str(track.track_id)),
-                centroid_px=(
-                    track.kalman.get_position()[0] * self.image_scale,
-                    track.kalman.get_position()[1] * self.image_scale,
-                ),
-                velocity_pxps=(
-                    track.kalman.get_velocity()[0] * self.image_scale,
-                    track.kalman.get_velocity()[1] * self.image_scale,
-                ),
-                lifecycle=track.lifecycle,
-                track_quality=min(1.0, track.consecutive_hits / self.stage.config.confirm_frames),
-                track_quality_definition=TRACK_QUALITY_SCORE,
+        tracks_list: list[d.Track2DState] = []
+        for track in self.stage.tracks:
+            meta = candidate_meta.get(id(track.measurement)) if track.measurement is not None else None
+            tracks_list.append(
+                d.Track2DState(
+                    main_frame_ref=ref,
+                    capture_time=candidates.capture_time,
+                    local_track_id=m.LocalTrackId(str(track.track_id)),
+                    centroid_px=(
+                        track.kalman.get_position()[0] * self.image_scale,
+                        track.kalman.get_position()[1] * self.image_scale,
+                    ),
+                    velocity_pxps=(
+                        track.kalman.get_velocity()[0] * self.image_scale,
+                        track.kalman.get_velocity()[1] * self.image_scale,
+                    ),
+                    lifecycle=track.lifecycle,
+                    track_quality=min(1.0, track.consecutive_hits / self.stage.config.confirm_frames),
+                    track_quality_definition=TRACK_QUALITY_SCORE,
+                    bounding_box_px=meta.bounding_box_px if meta is not None else None,
+                    area_px2=meta.area_px2 if meta is not None else None,
+                    lifetime_frames=track.lifetime_frames,
+                    consecutive_hits=track.consecutive_hits,
+                )
             )
-            for track in self.stage.tracks
-        )
+        tracks = tuple(tracks_list)
         return d.Tracking2DResult(observations=observations, tracks=tracks)
 
 

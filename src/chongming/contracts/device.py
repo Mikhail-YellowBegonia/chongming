@@ -107,6 +107,8 @@ class Candidate2D:
     centroid_covariance_px2: Matrix2x2 | None
     detection_score: float
     detection_score_definition: ScoreDefinition
+    bounding_box_px: tuple[float, float, float, float] | None = None
+    area_px2: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -130,6 +132,10 @@ class Track2DState:
     lifecycle: str
     track_quality: float
     track_quality_definition: ScoreDefinition
+    bounding_box_px: tuple[float, float, float, float] | None = None
+    area_px2: float | None = None
+    lifetime_frames: int | None = None
+    consecutive_hits: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from chongming.contracts import model as m
 
@@ -25,3 +26,12 @@ class TargetClassifier(Protocol):
     def classifier_id(self) -> str: ...
 
     def classify(self, crop: m.TargetCropEvent) -> ClassificationObservation | None: ...
+
+
+@runtime_checkable
+class BatchTargetClassifier(TargetClassifier, Protocol):
+    """Optional extension allowing multiple crops to share one batched forward pass."""
+
+    def classify_batch(
+        self, crops: Sequence[m.TargetCropEvent]
+    ) -> list[ClassificationObservation | None]: ...
