@@ -8,7 +8,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from chongming.contracts import model as m
-from chongming.ports.classification import ClassificationObservation, TargetClassifier
+from chongming.ports.classification import (
+    BatchTargetClassifier,
+    ClassificationObservation,
+    TargetClassifier,
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -21,6 +25,8 @@ class TrackClassificationPolicy:
     max_ray_cache_entries: int = 4096
     max_pending_crops: int = 256
     max_source_crop_refs: int = 16
+    max_inference_batch_size: int = 4
+    batch_flush_timeout_ns: int = 0
 
     def __post_init__(self) -> None:
         if self.confirmation_evidence_count < 1:
@@ -34,6 +40,10 @@ class TrackClassificationPolicy:
             raise ValueError("evidence_decay_half_life_s must be finite and positive")
         if self.max_ray_cache_entries < 1 or self.max_pending_crops < 1:
             raise ValueError("cache capacities must be >= 1")
+        if self.max_inference_batch_size < 1:
+            raise ValueError("max_inference_batch_size must be >= 1")
+        if self.batch_flush_timeout_ns < 0:
+            raise ValueError("batch_flush_timeout_ns must be non-negative")
 
 
 class MockTargetClassifier:
@@ -106,6 +116,9 @@ class CenterTrackClassificationModule:
         self._meas_rays: OrderedDict[m.MeasurementId, tuple[m.EventId, ...]] = OrderedDict()
         self._ray_to_track: OrderedDict[m.EventId, m.TrackId] = OrderedDict()
         self._pending_crops: deque[m.TargetCropEvent] = deque(maxlen=self.policy.max_pending_crops)
+        self._ready_queue: deque[tuple[m.TargetCropEvent, m.TrackId]] = deque(
+            maxlen=self.policy.max_pending_crops
+        )
         self._track_state: dict[m.TrackId, _TrackEvidenceState] = {}
 
     def _put_ray_mapping(self, ray_id: m.EventId, track_id: m.TrackId) -> None:
@@ -125,10 +138,12 @@ class CenterTrackClassificationModule:
         area = max(1.0, float(crop.crop_width_px * crop.crop_height_px))
         return max(0.5, min(2.0, math.sqrt(area) / 64.0))
 
-    def _apply_crop_to_track(
-        self, crop: m.TargetCropEvent, track_id: m.TrackId
+    def _record_observation(
+        self,
+        crop: m.TargetCropEvent,
+        track_id: m.TrackId,
+        obs: ClassificationObservation | None,
     ) -> m.TrackClassificationEvent | None:
-        obs = self.classifier.classify(crop)
         if obs is None or not obs.class_scores:
             return None
 
@@ -199,10 +214,54 @@ class CenterTrackClassificationModule:
             classifier_id=obs.classifier_id,
         )
 
+    def _classify_bound_pairs(
+        self, pairs: Sequence[tuple[m.TargetCropEvent, m.TrackId]]
+    ) -> list[m.TrackClassificationEvent]:
+        if not pairs:
+            return []
+        emitted: list[m.TrackClassificationEvent] = []
+        bs = self.policy.max_inference_batch_size
+        can_batch = isinstance(self.classifier, BatchTargetClassifier)
+        for start in range(0, len(pairs), bs):
+            chunk = pairs[start : start + bs]
+            if can_batch and len(chunk) > 1:
+                assert isinstance(self.classifier, BatchTargetClassifier)
+                observations = self.classifier.classify_batch([crop for crop, _ in chunk])
+            else:
+                observations = [self.classifier.classify(crop) for crop, _ in chunk]
+            for (crop, track_id), obs in zip(chunk, observations, strict=True):
+                ev = self._record_observation(crop, track_id, obs)
+                if ev is not None:
+                    emitted.append(ev)
+        return emitted
+
+    def flush_batch(
+        self, *, now_ns: int | None = None, force: bool = False
+    ) -> tuple[m.TrackClassificationEvent, ...]:
+        """Classify buffered bound crops when batch is full, timed out, or forced."""
+        if not self._ready_queue:
+            return ()
+        timeout_ns = self.policy.batch_flush_timeout_ns
+        if not force and len(self._ready_queue) < self.policy.max_inference_batch_size:
+            if now_ns is None or timeout_ns <= 0:
+                if timeout_ns > 0:
+                    return ()
+            else:
+                oldest_ns = int(self._ready_queue[0][0].capture_time.exposure_start_ns)
+                if (now_ns - oldest_ns) < timeout_ns:
+                    return ()
+
+        to_run: list[tuple[m.TargetCropEvent, m.TrackId]] = []
+        while self._ready_queue and (force or len(to_run) < self.policy.max_inference_batch_size):
+            to_run.append(self._ready_queue.popleft())
+        return tuple(self._classify_bound_pairs(to_run))
+
     def observe_fusion_outputs(
         self,
         measurements: Sequence[m.FusionMeasurement],
         tracks: Sequence[m.TrackEvent],
+        *,
+        now_ns: int | None = None,
     ) -> tuple[m.TrackClassificationEvent, ...]:
         """Update ray_event_id -> track_id links and flush any pending crops."""
         for meas in measurements:
@@ -220,23 +279,54 @@ class CenterTrackClassificationModule:
                 for ray_id in ray_ids:
                     self._put_ray_mapping(ray_id, tr.track_id)
 
-        if not self._pending_crops:
-            return ()
+        ready_pairs: list[tuple[m.TargetCropEvent, m.TrackId]] = []
+        if self._pending_crops:
+            still_pending: list[m.TargetCropEvent] = []
+            while self._pending_crops:
+                crop = self._pending_crops.popleft()
+                track_id = self._ray_to_track.get(crop.related_ray_event_id)
+                if track_id is None:
+                    still_pending.append(crop)
+                else:
+                    ready_pairs.append((crop, track_id))
+            for crop in still_pending:
+                self._pending_crops.append(crop)
 
-        emitted: list[m.TrackClassificationEvent] = []
-        still_pending: list[m.TargetCropEvent] = []
-        while self._pending_crops:
-            crop = self._pending_crops.popleft()
+        if self.policy.batch_flush_timeout_ns <= 0:
+            return tuple(self._classify_bound_pairs(ready_pairs))
+
+        for item in ready_pairs:
+            self._ready_queue.append(item)
+        return self.flush_batch(now_ns=now_ns, force=False)
+
+    def ingest_crops(
+        self,
+        crops: Sequence[m.TargetCropEvent],
+        *,
+        now_ns: int | None = None,
+    ) -> tuple[m.TrackClassificationEvent, ...]:
+        """Ingest one or more crops, leveraging batched mosaic inference when enabled."""
+        bound: list[tuple[m.TargetCropEvent, m.TrackId]] = []
+        for crop in crops:
             track_id = self._ray_to_track.get(crop.related_ray_event_id)
             if track_id is None:
-                still_pending.append(crop)
-                continue
-            ev = self._apply_crop_to_track(crop, track_id)
-            if ev is not None:
-                emitted.append(ev)
-        for crop in still_pending:
-            self._pending_crops.append(crop)
-        return tuple(emitted)
+                self._pending_crops.append(crop)
+            else:
+                bound.append((crop, track_id))
+        if not bound:
+            return self.flush_batch(now_ns=now_ns, force=False)
+
+        if self.policy.batch_flush_timeout_ns <= 0:
+            return tuple(self._classify_bound_pairs(bound))
+
+        for item in bound:
+            self._ready_queue.append(item)
+        ref_ns = (
+            now_ns
+            if now_ns is not None
+            else max(int(crop.capture_time.exposure_start_ns) for crop, _ in bound)
+        )
+        return self.flush_batch(now_ns=ref_ns, force=False)
 
     def ingest_crop(self, crop: m.TargetCropEvent) -> m.TrackClassificationEvent | None:
         """Ingest a side-channel TargetCropEvent, binding immediately or buffering briefly."""
@@ -244,4 +334,11 @@ class CenterTrackClassificationModule:
         if track_id is None:
             self._pending_crops.append(crop)
             return None
-        return self._apply_crop_to_track(crop, track_id)
+        if self.policy.batch_flush_timeout_ns <= 0:
+            events = self._classify_bound_pairs([(crop, track_id)])
+            return events[-1] if events else None
+        self._ready_queue.append((crop, track_id))
+        flushed = self.flush_batch(
+            now_ns=int(crop.capture_time.exposure_start_ns), force=False
+        )
+        return flushed[-1] if flushed else None

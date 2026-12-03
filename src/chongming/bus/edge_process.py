@@ -205,11 +205,12 @@ class EdgeProcess:
             self._send_station_event(event)
             if isinstance(event, m.RayEvent):
                 emitted_rays.append(event)
-        if self._crop_sampler is not None and emitted_rays:
+        if self._crop_sampler is not None:
             for crop_event in self._crop_sampler.sample(
                 frame=frame,
                 detections=result.detections,
                 rays=tuple(emitted_rays),
+                tracks=result.tracks,
             ):
                 self.client.send_payload(target_crop=target_crop_event_to_proto(crop_event))
         self._last_capture[sid] = frame.capture_time
@@ -307,6 +308,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             max_bytes_per_sec=args.crop_max_bytes_per_sec,
             crop_size_px=args.crop_size_px,
             source_crop_side_px=args.crop_size_px,
+            max_crop_size_px=max(192, args.crop_size_px),
+            max_source_crop_side_px=max(224, args.crop_size_px),
             jpeg_quality=args.crop_jpeg_quality,
         )
         if args.enable_crop_upload

@@ -211,11 +211,18 @@ class CenterProcess:
             self.client.send_payload(track_event=track_event_to_proto(track))
         if self._classifier is not None:
             for cls_ev in self._classifier.observe_fusion_outputs(
-                result.measurements, result.tracks
+                result.measurements,
+                result.tracks,
+                now_ns=now.time_ns,
             ):
                 self.client.send_payload(
                     track_classification=track_classification_event_to_proto(cls_ev)
                 )
+            if stream_ended:
+                for cls_ev in self._classifier.flush_batch(now_ns=now.time_ns, force=True):
+                    self.client.send_payload(
+                        track_classification=track_classification_event_to_proto(cls_ev)
+                    )
 
         diag_snapshot = self._algorithm.voxel_diagnostics.snapshot
         diag_window = self._algorithm.voxel_diagnostics.window
@@ -378,8 +385,9 @@ class CenterProcess:
         if kind == "target_crop":
             if self._classifier is not None:
                 crop = target_crop_event_from_proto(msg.target_crop)
-                cls_ev = self._classifier.ingest_crop(crop)
-                if cls_ev is not None:
+                for cls_ev in self._classifier.ingest_crops(
+                    (crop,), now_ns=int(crop.capture_time.exposure_start_ns)
+                ):
                     self.client.send_payload(
                         track_classification=track_classification_event_to_proto(cls_ev)
                     )
@@ -388,6 +396,11 @@ class CenterProcess:
         raise ValueError(f"unexpected BusMessage payload for CenterProcess: {kind!r}")
 
     def _emit_stream_end(self) -> None:
+        if self._classifier is not None:
+            for cls_ev in self._classifier.flush_batch(force=True):
+                self.client.send_payload(
+                    track_classification=track_classification_event_to_proto(cls_ev)
+                )
         self.client.send_payload(
             progress_report=online_pb2.ProgressReport(
                 source_role=common_pb2.COMPONENT_ROLE_CENTER,
@@ -454,11 +467,27 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--enable-mock-classifier", action="store_true")
     parser.add_argument("--yolo-onnx-model", type=Path, default=None)
     parser.add_argument("--yolo-input-size", type=int, default=640)
+    parser.add_argument("--yolo-max-upscale", type=float, default=2.0)
+    parser.add_argument("--yolo-batch-size", type=int, default=4)
+    parser.add_argument("--yolo-batch-wait-ms", type=float, default=200.0)
+    parser.add_argument(
+        "--yolo-mosaic-layout",
+        choices=["adaptive_grid", "grid_2x2", "grid_3x3", "shelf"],
+        default="adaptive_grid",
+    )
+    parser.add_argument(
+        "--yolo-mosaic-gutter",
+        choices=["edge_replicate", "gray_114", "black_0", "global_mean", "blur_gradient"],
+        default="edge_replicate",
+    )
+    parser.add_argument("--yolo-mosaic-gutter-px", type=int, default=16)
     parser.add_argument("--timeout-s", type=float, default=30.0)
     args = parser.parse_args(argv)
 
     if args.enable_mock_classifier and args.yolo_onnx_model is not None:
         raise ValueError("--enable-mock-classifier and --yolo-onnx-model are mutually exclusive")
+    if args.yolo_batch_wait_ms < 0:
+        raise ValueError("--yolo-batch-wait-ms must be non-negative")
 
     policy = load_fusion_policy(args.policy)
     if args.timeout_basis is not None:
@@ -468,9 +497,20 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
 
     classifier: TargetClassifier | None = None
+    classification_policy: TrackClassificationPolicy | None = None
     if args.yolo_onnx_model is not None:
         classifier = OnnxYoloCropClassifier(
-            args.yolo_onnx_model, input_size=int(args.yolo_input_size)
+            args.yolo_onnx_model,
+            input_size=int(args.yolo_input_size),
+            max_upscale=None if args.yolo_max_upscale <= 0 else float(args.yolo_max_upscale),
+            mosaic_max_batch_size=int(args.yolo_batch_size),
+            mosaic_layout=args.yolo_mosaic_layout,
+            mosaic_gutter_mode=args.yolo_mosaic_gutter,
+            mosaic_gutter_px=int(args.yolo_mosaic_gutter_px),
+        )
+        classification_policy = TrackClassificationPolicy(
+            max_inference_batch_size=int(args.yolo_batch_size),
+            batch_flush_timeout_ns=round(args.yolo_batch_wait_ms * 1_000_000),
         )
     elif args.enable_mock_classifier:
         classifier = MockTargetClassifier()
@@ -487,6 +527,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             continuity_tracker=args.continuity_tracker,
             voxel_diagnostics_enabled=args.voxel_diagnostics,
             classifier=classifier,
+            classification_policy=classification_policy,
         )
         process.run()
 
